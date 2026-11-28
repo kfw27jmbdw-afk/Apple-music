@@ -192,11 +192,11 @@ body {
     aspect-ratio: 1/1; 
     
     /* 2. POSITION: Center align aur Top se gap */
-    margin: 15px auto 5px auto !important; /* Top margin badhane se image niche aayegi */
+    margin: 50px auto 5px auto !important; /* Top margin badhane se image niche aayegi */
     
     /* 3. LOOK: Apple style rounding aur shadow */
     overflow: hidden; 
-    border-radius: 20px !important; /* Zyada round corner Apple style ke liye */
+    border-radius: 10px !important; /* Zyada round corner Apple style ke liye */
     box-shadow: 0 px px rgba(0,0,0,0.6); /* Deep shadow premium feel ke liye */
     
     flex-shrink: 0; /* Isse image pichakne se bachegi */
@@ -1644,3 +1644,190 @@ body.search-active #global-search-results {
     z-index: 10 !important;
 }
 
+ /* ================= HORIZONTAL PLAYER: 2-COLUMN GRID (NO DISAPPEAR FIX) ================= */
+@media screen and (orientation: landscape) and (max-height: 500px) {
+    #player-screen {
+        display: flex !important;
+        flex-direction: column !important;
+        height: 100vh !important;
+        width: 100vw !important;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) !important;
+        box-sizing: border-box !important;
+        overflow: hidden !important;
+        background: #00 !important;
+    }
+
+    #player-screen .drag-handle,
+    #player-screen .top-bar,
+    #mini-player,
+    #bottom-navigation-container {
+        display: none !important;
+    }
+
+    /* 2 Columns: Col 1 = 40% width (Cover), Col 2 = 60% width (Right Stack) */
+    #player-screen .player-content {
+        display: grid !important;
+        grid-template-columns: minmax(260px, 40vw) 1fr !important;
+        grid-template-rows: 1fr auto auto !important; /* Row 1: Lyrics, Row 2: Info, Row 3: Controls */
+        column-gap: 30px !important;
+        row-gap: 8px !important;
+        width: 100% !important;
+        height: 100% !important;
+        padding: 15px 30px 15px 25px !important;
+        box-sizing: border-box !important;
+        align-items: center !important;
+    }
+
+    /* ================= LEFT COLUMN: ALBUM ARTWORK ================= */
+    #player-screen .banner-container {
+        grid-column: 1 !important;
+        grid-row: 1 / span 3 !important; /* Teeno rows ke barabar vertical stretch */
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        width: 100% !important;
+        height: 100% !important;
+        margin: 0 !important;
+    }
+
+    #player-screen #song-image {
+        width: auto !important;
+        height: auto !important;
+        max-width: 90% !important;
+        max-height: 82vh !important;
+        aspect-ratio: 1 / 1 !important;
+        border-radius: 16px !important;
+        object-fit: cover !important;
+        box-shadow: 0 12px 35px rgba(0, 0, 0, 0.8) !important;
+    }
+
+    /* ================= RIGHT COLUMN: ROW 1 (LYRICS) ================= */
+    #player-screen #synced-lyrics-view {
+        grid-column: 2 !important;
+        grid-row: 1 !important;
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        width: 100% !important;
+        height: 100% !important;
+        max-height: 48vh !important; /* Lyrics area ki height */
+        overflow-y: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        mask-image: linear-gradient(180deg, transparent 0%, rgba(0,0,0,1) 15%, rgba(0,0,0,1) 85%, transparent 100%) !important;
+        -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0,0,0,1) 15%, rgba(0,0,0,1) 85%, transparent 100%) !important;
+        margin: 0 !important;
+    }
+
+    #player-screen #synced-lyrics-view .lyrics-wrapper {
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: flex-start !important;
+        padding: 15px 0 !important;
+    }
+
+    /* ================= RIGHT COLUMN: ROW 2 (SONG INFO) ================= */
+    #player-screen .song-info-area {
+        grid-column: 2 !important;
+        grid-row: 2 !important;
+        display: flex !important;
+        justify-content: space-between !important;
+        align-items: center !important;
+        width: 100% !important;
+        margin-top: 5px !important;
+        margin-bottom: 2px !important;
+        padding: 0 4px !important;
+        box-sizing: border-box !important;
+    }
+
+    #player-screen #player-title {
+        font-size: 18px !important;
+        font-weight: 700 !important;
+        color: #fff !important;
+        margin: 0 !important;
+        line-height: 1.2 !important;
+    }
+
+    #player-screen #player-artist {
+        font-size: 13px !important;
+        color: #8e8e93 !important;
+        margin: 2px 0 0 0 !important;
+    }
+
+    #player-screen #like-btn {
+        font-size: 22px !important;
+        color: #fff !important;
+    }
+
+    /* ================= RIGHT COLUMN: ROW 3 (CONTROLS) ================= */
+    #player-screen .controls-wrapper {
+        grid-column: 2 !important;
+        grid-row: 3 !important;
+        display: flex !important;
+        flex-direction: column !important;
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 0 4px !important;
+        box-sizing: border-box !important;
+    }
+
+    #player-screen #seek-bar {
+        width: 100% !important;
+        height: 4px !important;
+        margin: 0 !important;
+        accent-color: #fff !important;
+    }
+
+    #player-screen .time-stamps {
+        display: flex !important;
+        justify-content: space-between !important;
+        font-size: 11px !important;
+        color: #8e8e93 !important;
+        margin-top: 3px !important;
+        margin-bottom: 0px !important;
+    }
+
+#player-screen .main-controls {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    width: 100% !important;
+    padding: 0 10px !important;
+    box-sizing: border-box !important;
+
+    /* 👇 Isko add karo: jitna uper uthana ho utne pixels badha lo */
+    margin-bottom: 40px !important; 
+}
+
+
+    #player-screen .main-controls i {
+        font-size: 18px !important;
+        color: #fff !important;
+    }
+
+    #player-screen .play-trigger {
+        width: 44px !important;
+        height: 44px !important;
+        background: #fff !important;
+        border-radius: 50% !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+    }
+
+    #player-screen .play-trigger i {
+        color: #000 !important;
+        font-size: 18px !important;
+    }
+}
+
+/* Hide scrollbars globally across iOS WebView */
+* {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+}
+
+*::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+}
