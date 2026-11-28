@@ -242,13 +242,15 @@ async function startCloudSync() {
             if (!playlist.some(p => p.url === cloudEntry.url)) {
                 playlist.push(cloudEntry);
             }
-        }
+                }
 
+        savePlaylistToDisk();
         console.log("✅ Cloud Sync Complete! All songs are now in your Playlist.");
         
         // 5. UI Refresh: Taaki "All Songs" list mein gaane turant dikh jayein
         renderPlaylist(); 
         if(typeof renderHomeScreen === "function") renderHomeScreen();
+
 
     } catch (e) {
         console.error("❌ Cloud Injection Error:", e);
@@ -1013,6 +1015,10 @@ function updatePlayIcons(isPlaying) {
 function nextSong() { currentIndex = (currentIndex + 1) % playlist.length; loadSong(currentIndex); audio.play(); updatePlayIcons(true); }
 function prevSong() { currentIndex = (currentIndex - 1 + playlist.length) % playlist.length; loadSong(currentIndex); audio.play(); updatePlayIcons(true); }
 
+let isMultiSelectMode = false;
+let selectedSongIndices = new Set();
+let currentModalIndices = [];
+
 async function renderPlaylist() {
     const container = document.getElementById('song-list-container');
     if(!container) return;
@@ -1021,56 +1027,84 @@ async function renderPlaylist() {
     const isOffline = !navigator.onLine;
     container.innerHTML = ""; 
 
-    // Loop through the playlist
     for (let index = 0; index < playlist.length; index++) {
         const song = playlist[index];
-        
-        // 🟢 SAFETY CHECK: Agar array mein koi empty entry ya galti se comma reh gaya ho
         if (!song) continue;
 
         const div = document.createElement('div');
         div.className = "song-item";
+        div.id = `browse-row-${index}`;
         
+                div.dataset.songIdx = index;
         const isCurrent = (index === currentIndex);
-        const isPlaying = isCurrent && audio && !audio.paused;
         const isPaused = isCurrent && audio && audio.paused;
+        const isSelected = selectedSongIndices.has(index);
 
-        // Offline mode feature
         const isCached = await cache.match(song.url);
         if (isOffline && !isCached) { 
             div.style.opacity = "0.3"; 
             div.style.pointerEvents = "none"; 
         }
 
-        // 🟢 FIX: song.img check taaki undefined crash na ho
+        if (isMultiSelectMode && isSelected) {
+            div.style.background = "rgba(255, 59, 48, 0.14)";
+            div.style.borderRadius = "12px";
+        }
+
         const songImg = song.img || defaultImg;
 
         div.innerHTML = `
-            <div class="song-info-container" onclick="loadSong(${index});">
-                <img src="${songImg}">
-                <div>
-                    <h4 style="color: ${isCurrent ? '#1DB954' : 'white'}">${song.name || 'Unknown Title'}</h4>
-                    <p>${song.artist || 'Unknown Artist'}</p>
+            <div class="song-info-container" style="display: flex; align-items: center; flex: 1; min-width: 0; cursor: pointer;">
+                ${isMultiSelectMode ? `
+                    <div class="multi-select-check" style="margin-right: 12px; flex-shrink: 0; font-size: 20px; color: ${isSelected ? '#ff3b30' : 'rgba(255,255,255,0.35)'};">
+                        <i class="${isSelected ? 'fas fa-check-circle' : 'far fa-circle'}"></i>
+                    </div>
+                ` : ''}
+                <img src="${songImg}" style="flex-shrink: 0;">
+                <div style="min-width: 0; flex: 1;">
+                    <h4 style="color: ${isCurrent ? '#1DB954' : 'white'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${song.name || 'Unknown Title'}</h4>
+                    <p style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${song.artist || 'Unknown Artist'}</p>
                 </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 12px;">
-                ${isCurrent ? `
-                    <div class="playing-animation ${isPaused ? 'paused' : ''}">
-                        <span></span><span></span><span></span>
-                    </div>` : ''}
+            <div style="display: ${isMultiSelectMode ? 'none' : 'flex'}; align-items: center; gap: 12px; flex-shrink: 0;">
+                <div class="status-container">
+                    ${isCurrent ? `
+                        <div class="playing-animation ${isPaused ? 'paused' : ''}">
+                            <span></span><span></span><span></span>
+                        </div>` : ''}
+                </div>
                 <div class="song-menu-btn" onclick="event.stopPropagation(); openSongMenu(event, ${index})">
                     <i class="fas fa-ellipsis-v"></i>
                 </div>
             </div>`;
 
+        const infoBox = div.querySelector('.song-info-container');
+        let pressTimer = null;
+
+        infoBox.addEventListener('touchstart', () => {
+            pressTimer = setTimeout(() => {
+                if (!isMultiSelectMode) enterMultiSelectMode(index);
+            }, 520);
+        }, { passive: true });
+        infoBox.addEventListener('touchend', () => clearTimeout(pressTimer));
+        infoBox.addEventListener('touchmove', () => clearTimeout(pressTimer));
+
+        infoBox.onclick = () => {
+            if (isMultiSelectMode) {
+                toggleSongSelection(index);
+            } else {
+                loadSong(index);
+            }
+        };
+
         container.appendChild(div);
     }
     
-    // Status sync update
     if (typeof updatePlayingUI === "function") {
         updatePlayingUI();
     }
 }
+
 
 
 
@@ -1122,53 +1156,71 @@ function seekSong() {
 
 
 
-/* ================= STEP 1: MODAL & STORAGE CORE ================= */
+/* ================= STEP 1: MODAL & STORAGE CORE (UNIQUE KEY FIX) ================= */
 
-/**
- * Gaane ka menu khulne par ya Player se '+' dabane par modal dikhao
- */
-function handleMenuAddPlaylist() {
-    // 1. Purana menu band karo
+function getSongKey(song) {
+    if (!song) return null;
+    if (song.driveId) return `drive:${song.driveId}`;
+    if (song.localId) return `local:${song.localId}`;
+    return song.url || song.name;
+}
+
+function resolveSongIndex(entry) {
+    if (typeof entry === 'number') return entry;
+    return playlist.findIndex(s => s && getSongKey(s) === entry);
+}
+
+function hasSongInList(list, songIndex) {
+    if (!Array.isArray(list)) return false;
+    const song = playlist[songIndex];
+    const key = getSongKey(song);
+    return list.includes(key) || list.includes(songIndex);
+}
+
+function handleMenuAddPlaylist(bulkIndices = null) {
     const songMenu = document.getElementById('song-options-menu');
     if(songMenu) songMenu.style.display = 'none'; 
 
-    // 2. Index set karo (selectedMenuIndex playlist list se aata hai)
-    currentModalIndex = selectedMenuIndex; 
-    
-    if (currentModalIndex === null) return;
+    if (Array.isArray(bulkIndices) && bulkIndices.length > 0) {
+        currentModalIndices = [...bulkIndices];
+        currentModalIndex = bulkIndices[0];
+    } else {
+        currentModalIndex = selectedMenuIndex;
+        if (currentModalIndex === null || currentModalIndex === undefined) return;
+        currentModalIndices = [currentModalIndex];
+    }
 
-    const song = playlist[currentModalIndex];
+    const firstSong = playlist[currentModalIndex];
+    if (!firstSong) return;
 
-    // 3. Modal UI mein gaane ka naam aur artist update karo
-    document.getElementById('modal-song-name').innerText = song.name;
-    document.getElementById('modal-song-artist').innerText = song.artist;
+    if (currentModalIndices.length > 1) {
+        document.getElementById('modal-song-name').innerText = `${currentModalIndices.length} Songs Selected`;
+        document.getElementById('modal-song-artist').innerText = "Add all selected tracks";
+    } else {
+        document.getElementById('modal-song-name').innerText = firstSong.name;
+        document.getElementById('modal-song-artist').innerText = firstSong.artist;
+    }
 
-    // 4. Tick status update karo (Check karo ki library/fav mein pehle se hai ya nahi)
-    updateTickUI('library', userLibrary.songs.includes(currentModalIndex));
-    updateTickUI('favourite', userLibrary.favourites.includes(currentModalIndex));
+    updateTickUI('library', currentModalIndices.every(i => hasSongInList(userLibrary.songs, i)));
+    updateTickUI('favourite', currentModalIndices.every(i => hasSongInList(userLibrary.favourites, i)));
 
-    // 5. Playlists ki list Modal ke andar dikhao
     renderModalPlaylists();
-
-    // 6. Modal ko screen par show karo
-    document.getElementById('action-modal').style.display = 'block';
+    const modal = document.getElementById('action-modal');
+    modal.style.zIndex = '100005';
+    modal.style.display = 'flex';
 }
 
-/**
- * Modal ke andar Playlists render karne ka logic
- */
 function renderModalPlaylists() {
     const container = document.getElementById('modal-playlists-list');
     if(!container) return;
     container.innerHTML = "";
 
     Object.keys(userLibrary.playlists).forEach(name => {
-        // Possibility: Check if song is already in this specific playlist
-        const isAdded = userLibrary.playlists[name].includes(currentModalIndex);
+        const isAdded = currentModalIndices.length > 0 && currentModalIndices.every(i => hasSongInList(userLibrary.playlists[name], i));
         const safeId = name.replace(/\s/g, '');
         
         container.innerHTML += `
-            <div class="modal-option" onclick="toggleTick('playlist', '${name}')">
+            <div class="modal-option" onclick="toggleTick('playlist', '${name.replace(/'/g, "\\'")}')">
                 <i class="fas fa-list-ul"></i>
                 <span>${name}</span>
                 <i class="fas fa-check-circle tick-icon ${isAdded ? 'active' : ''}" id="tick-pl-${safeId}"></i>
@@ -1178,184 +1230,309 @@ function renderModalPlaylists() {
 
 /* ================= STEP 2: TICK TOGGLE & STORAGE ================= */
 
-/**
- * Kisi playlist ya library mein gaana add ya remove (toggle) karna
- */
 function toggleTick(type, playlistName = null) {
-    // 1. Tick icon ki ID dhoondho (Playlist ke liye alag, Fav/Library ke liye alag)
     const tickId = playlistName ? `tick-pl-${playlistName.replace(/\s/g, '')}` : `tick-${type}`;
     const tickIcon = document.getElementById(tickId);
-    
-    if (!tickIcon) return;
+    if (!tickIcon || currentModalIndices.length === 0) return;
 
-    // Check karo ki icon pehle se active (Red/Green) hai ya nahi
     const isActive = tickIcon.classList.contains('active');
+    const keysToProcess = currentModalIndices.map(i => ({ idx: i, key: getSongKey(playlist[i]) })).filter(x => x.key);
     
     if (playlistName) {
-        // POSSIBLITY 1: Playlist logic
         if (!isActive) {
-            // Agar active nahi hai, toh array mein push karo
-            userLibrary.playlists[playlistName].push(currentModalIndex);
+            keysToProcess.forEach(({ idx, key }) => {
+                if (!hasSongInList(userLibrary.playlists[playlistName], idx)) {
+                    userLibrary.playlists[playlistName].push(key);
+                }
+            });
             tickIcon.classList.add('active');
         } else {
-            // Agar pehle se hai, toh filter karke nikal do (Untick)
-            userLibrary.playlists[playlistName] = userLibrary.playlists[playlistName].filter(idx => idx !== currentModalIndex);
+            const keySet = new Set(keysToProcess.map(x => x.key));
+            const idxSet = new Set(keysToProcess.map(x => x.idx));
+            userLibrary.playlists[playlistName] = userLibrary.playlists[playlistName].filter(item => !keySet.has(item) && !idxSet.has(item));
             tickIcon.classList.remove('active');
         }
     } else {
-        // POSSIBLITY 2: Library aur Favourite logic
         const targetArray = type === 'library' ? userLibrary.songs : userLibrary.favourites;
         if (!isActive) {
-            targetArray.push(currentModalIndex);
+            keysToProcess.forEach(({ idx, key }) => {
+                if (!hasSongInList(targetArray, idx)) targetArray.push(key);
+            });
             tickIcon.classList.add('active');
         } else {
-            const index = targetArray.indexOf(currentModalIndex);
-            if (index > -1) targetArray.splice(index, 1);
+            const keySet = new Set(keysToProcess.map(x => x.key));
+            const idxSet = new Set(keysToProcess.map(x => x.idx));
+            const filtered = targetArray.filter(item => !keySet.has(item) && !idxSet.has(item));
+            if (type === 'library') userLibrary.songs = filtered;
+            else userLibrary.favourites = filtered;
             tickIcon.classList.remove('active');
         }
     }
 
-    // SABSE IMPORTANT: Har badlav ke baad storage mein save karo
     saveLibraryToDisk();
-    
-    // Agar Library screen khuli hai, toh use piche refresh kar do taaki change dikhe
+    if(typeof renderHomeScreen === "function") renderHomeScreen();
     if(document.getElementById('library-screen').style.display === 'block') {
         renderLibraryContent('playlists'); 
     }
 }
 
-/**
- * Tick UI status update (Simple helper)
- */
 function updateTickUI(type, status) {
     const tick = document.getElementById(`tick-${type}`);
     if(tick) status ? tick.classList.add('active') : tick.classList.remove('active');
 }
+
+
 /* ================= STEP 3: PLAYLIST DETAIL & OPEN LOGIC ================= */
 
-/**
- * Kisi specific playlist par click karne par uske andar ke gaane dikhana
- */
-/**
- * Kisi specific playlist par click karne par uske andar ke gaane dikhana
- */
-
-/* ================= FINAL UPDATED OPEN PLAYLIST DETAIL (FIXED) ================= */
 function openPlaylistDetail(playlistName) {
     const container = document.getElementById('library-content-area');
     const subNavs = document.querySelectorAll('.library-sub-nav');
+    const libScreen = document.getElementById('library-screen');
     
-    // 1. UI Clean-up
-    const libHeader = document.querySelector('.library-header');
+    const libHeader = document.querySelector('#library-screen .playlist-header') || document.querySelector('.library-header');
     if(libHeader) libHeader.style.display = 'none'; 
     
     subNavs.forEach(nav => nav.style.setProperty('display', 'none', 'important'));
     container.classList.remove('grid-view');
+    container.style.removeProperty('align-content');
+    container.style.removeProperty('grid-auto-rows');
+    container.style.background = 'transparent';
 
-    const songIndices = userLibrary.playlists[playlistName] || [];
+    if (libScreen) {
+        libScreen.style.transition = 'background 0.5s ease';
+    }
+
+    const songEntries = userLibrary.playlists[playlistName] || [];
+    const validIndices = songEntries.map(entry => resolveSongIndex(entry)).filter(idx => idx !== -1 && playlist[idx]);
+
+    const firstSongImg = (validIndices.length > 0 && playlist[validIndices[0]] && playlist[validIndices[0]].img)
+                         ? playlist[validIndices[0]].img
+                         : defaultImg;
+
     const thumb = (userLibrary.playlistThumbs && userLibrary.playlistThumbs[playlistName]) 
                   ? userLibrary.playlistThumbs[playlistName] 
-                  : 'https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?q=80&w=300';
+                  : firstSongImg;
 
-    // 2. Header Render
+    const safeName = playlistName.replace(/'/g, "\\'");
+
     container.innerHTML = `
-        <div class="playlist-detail-header" id="playlist-header-bg" 
-             style="display: flex; flex-direction: column; align-items: center; padding: 10px 20px; margin-top: 0; transition: background 0.5s ease;">
+              <div class="playlist-detail-header" id="playlist-header-bg" 
+             style="display: flex; flex-direction: column; align-items: center; padding: 68px 20px 20px 20px; background: transparent !important; position: relative; z-index: 50;">
             
-            <div style="display: flex; justify-content: space-between; width: 100%; margin-bottom: 10px; padding-top: 5px;">
-                <div onclick="backToLibraryPlaylists()" style="background: rgba(0,0,0,0.4); width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor:pointer;">
-                    <i class="fas fa-chevron-left" style="font-size: 14px; color: white;"></i>
+                   <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 65px !important; margin-bottom: 20px; position: relative; z-index: 60;">
+
+
+                <div onclick="backToLibraryPlaylists()" style="background: rgba(255,255,255,0.14); backdrop-filter: blur(15px); -webkit-backdrop-filter: blur(15px); width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor:pointer;">
+                    <i class="fas fa-chevron-left" style="font-size: 15px; color: white;"></i>
                 </div>
-                <div onclick="document.getElementById('pl-cover-upload').click()" style="background: rgba(255,255,255,0.1); padding: 5px 12px; border-radius: 20px; color: white; cursor:pointer; font-size: 11px; font-weight: bold; border: 1px solid rgba(255,255,255,0.2);">
-                    Edit Cover
+
+                <div style="position: relative;">
+                    <div onclick="togglePlaylistHeaderMenu(event)" style="background: rgba(255,255,255,0.14); backdrop-filter: blur(15px); -webkit-backdrop-filter: blur(15px); width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor:pointer;">
+                        <i class="fas fa-ellipsis-h" style="font-size: 15px; color: white;"></i>
+                    </div>
+
+                                     <div id="playlist-header-popup" onclick="event.stopPropagation()" style="display: none; position: absolute; top: 46px; right: 0; width: 198px; background: linear-gradient(145deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.06) 100%); backdrop-filter: blur(0px) saturate(19%); -webkit-backdrop-filter: blur(2px) saturate(19%); border: 1px solid rgba(255,255,255,0.28); border-bottom-color: rgba(255,255,255,0.1); border-right-color: rgba(255,255,255,0.1); border-radius: 30px; box-shadow: 0 20px 45px rgba(0,0,0,0.55), inset 0 1px 1px rgba(255,255,255,0.35); z-index: 99999; overflow: hidden; transform-origin: top right; opacity: 0; transform: scale(0.75) translateY(-8px); transition: transform 0.34s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.22s ease;">
+                        <div onclick="closeAllPlaylistPopups(); document.getElementById('pl-cover-upload').click();" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: 500; cursor: pointer; border-bottom: 0.5px solid rgba(255,255,255,0.16);">
+                            <span>Change Cover</span>
+                            <i class="fas fa-image" style="font-size: 14px; color: rgba(255,255,255,0.85);"></i>
+                        </div>
+                        <div onclick="closeAllPlaylistPopups(); deletePlaylist('${safeName}');" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: #ff453a; font-size: 14.5px; font-weight: 600; cursor: pointer;">
+                            <span>Delete Playlist</span>
+                            <i class="fas fa-trash-alt" style="font-size: 14px;"></i>
+                        </div>
+                    </div>
                 </div>
             </div>
 
-            <input type="file" id="pl-cover-upload" hidden accept="image/*" onchange="uploadPlaylistCover(event, '${playlistName}')">
+            <input type="file" id="pl-cover-upload" hidden accept="image/*" onchange="uploadPlaylistCover(event, '${safeName}')">
 
             <img id="pl-detail-img" src="${thumb}" 
-                 style="width: 170px; height: 170px; border-radius: 6px; object-fit: cover; box-shadow: 0 10px 35px rgba(0,0,0,0.6);">
+                 style="width: 235px; height: 235px; border-radius: 14px; object-fit: cover; box-shadow: 0 20px 50px rgba(0,0,0,0.65);">
             
-            <div style="text-align: center; margin-top: 12px;">
-                <h1 style="font-size: 24px; font-weight: 800; color: white; margin: 0; letter-spacing: -0.5px;">${playlistName}</h1>
-                <p style="color: rgba(255,255,255,0.6); margin-top: 2px; font-size: 12px; font-weight: 500;">Playlist • ${songIndices.length} songs</p>
+            <div style="text-align: center; margin-top: 18px; width: 100%;">
+                <h1 style="font-size: 24px; font-weight: 800; color: white; margin: 0; letter-spacing: -0.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${playlistName}</h1>
+                <p style="color: rgba(255,255,255,0.72); margin-top: 4px; font-size: 14px; font-weight: 500;">Playlist • ${validIndices.length} songs</p>
             </div>
-            
-            <div onclick="deletePlaylist('${playlistName}')" style="margin-top: 8px; color: rgba(255,255,255,0.25); cursor:pointer; font-size: 11px;">
-                <i class="fas fa-trash"></i> Delete
+
+            <div style="display: flex; align-items: center; justify-content: center; gap: 16px; width: 100%; margin-top: 20px;">
+                <button onclick="playPlaylistOrder('${safeName}', true)" style="width: 48px; height: 48px; border-radius: 50%; border: none; background: rgba(255,255,255,0.16); backdrop-filter: blur(15px); -webkit-backdrop-filter: blur(15px); color: white; font-size: 17px; display: flex; align-items: center; justify-content: center; cursor: pointer;">
+                    <i class="fas fa-random"></i>
+                </button>
+                <button onclick="playPlaylistOrder('${safeName}', false)" style="flex: 1; max-width: 190px; height: 48px; border-radius: 24px; border: none; background: #ffffff; color: #000000; font-size: 16px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,0.25);">
+                    <i class="fas fa-play" style="font-size: 14px;"></i> Play
+                </button>
             </div>
         </div>
 
-        <div id="playlist-internal-songs" style="padding: 5px 0 160px 0; background: transparent;"></div>
+        <div id="playlist-internal-songs" style="padding: 6px 0 170px 0; background: transparent !important;"></div>
     `;
 
     updatePlaylistAdaptiveColor(thumb);
 
     const listArea = document.getElementById('playlist-internal-songs');
-    if (songIndices.length === 0) {
-        listArea.innerHTML = `<p style="text-align:center; padding:40px; color:#666;">No songs yet.</p>`;
+    if (validIndices.length === 0) {
+        listArea.innerHTML = `<p style="text-align:center; padding:40px; color:rgba(255,255,255,0.5);">No songs yet.</p>`;
     } else {
-        songIndices.forEach(idx => {
+        validIndices.forEach(idx => {
             const song = playlist[idx];
-            
-            // 🟢 SAFETY CHECK: Agar gaana undefined hai toh skip karo
             if (!song) return; 
 
-                     const div = document.createElement('div');
+            const div = document.createElement('div');
             div.className = "song-item";
-            div.id = `song-item-${idx}`; 
+            div.id = `song-item-${idx}`;
+            div.style.cssText = "background: transparent !important; border-bottom: 0.5px solid rgba(255,255,255,0.08); margin: 0 16px; padding: 10px 4px; position: relative;";
             div.innerHTML = `
-                <div class="song-info-container" onclick="loadSong(${idx}); if(audio) audio.play(); updatePlayIcons(true);" style="cursor: pointer;">
-                    <img src="${song.img || defaultImg}" style="border-radius: 4px; width: 45px; height: 45px;">
-                    <div>
-                        <h4 class="song-name-text" style="font-size: 14px; margin-bottom: 2px;">${song.name || 'Unknown'}</h4>
-                        <p style="font-size: 12px;">${song.artist || 'Unknown'}</p>
+                <div class="song-info-container" onclick="loadSong(${idx}); if(audio) audio.play(); updatePlayIcons(true);" style="cursor: pointer; min-width: 0; flex: 1; background: transparent !important;">
+                    <img src="${song.img || defaultImg}" style="border-radius: 6px; width: 48px; height: 48px; flex-shrink: 0;">
+                    <div style="min-width: 0; flex: 1;">
+                        <h4 class="song-name-text" style="font-size: 15px; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${song.name || 'Unknown'}</h4>
+                        <p style="font-size: 12px; color: rgba(255,255,255,0.65); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${song.artist || 'Unknown'}</p>
                     </div>
                 </div>
-                <div style="display: flex; align-items: center; gap: 15px;">
+                <div style="display: flex; align-items: center; gap: 12px; flex-shrink: 0; position: relative;">
                     <div class="status-container"></div>
-                    <div class="song-menu-btn" onclick="confirmRemoveFromPlaylist(event, '${playlistName}', ${idx})">
-                        <i class="fas fa-trash-alt" style="color: rgba(255,255,255,0.15); font-size: 13px;"></i>
+                    <div class="song-menu-btn" onclick="openPlaylistSongPopup(event, '${safeName}', ${idx})" style="padding: 8px 6px; cursor: pointer;">
+                        <i class="fas fa-ellipsis-h" style="color: rgba(255,255,255,0.55); font-size: 14px;"></i>
                     </div>
                 </div>`;
             listArea.appendChild(div);
-
         });
     }
     updatePlayingUI();
 }
 
+function togglePlaylistHeaderMenu(e) {
+    e.stopPropagation();
+    const popup = document.getElementById('playlist-header-popup');
+    const existingSongPopup = document.getElementById('playlist-song-floating-popup');
+    if (existingSongPopup) existingSongPopup.remove();
 
-/* ================= UI SYNC FUNCTION ================= */
+    if (!popup) return;
+
+    if (popup.style.display === 'block') {
+        popup.style.opacity = '0';
+        popup.style.transform = 'scale(0.75) translateY(-8px)';
+        setTimeout(() => { popup.style.display = 'none'; }, 220);
+    } else {
+        popup.style.display = 'block';
+        requestAnimationFrame(() => {
+            popup.style.opacity = '1';
+            popup.style.transform = 'scale(1) translateY(0)';
+        });
+    }
+}
+
+function openPlaylistSongPopup(e, playlistName, songIdx) {
+    e.stopPropagation();
+    closeAllPlaylistPopups();
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const popup = document.createElement('div');
+    popup.id = 'playlist-song-floating-popup';
+    popup.onclick = (ev) => ev.stopPropagation();
+    popup.style.cssText = `
+        position: fixed;
+        top: ${Math.min(rect.bottom + 6, window.innerHeight - 130)}px;
+        right: 20px;
+        width: 205px;
+        background: linear-gradient(145deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.06) 100%);
+        backdrop-filter: blur(0px) saturate(9%);
+        -webkit-backdrop-filter: blur(2px) saturate(9%);
+        border: 0.2px solid rgba(255,255,255,0.28);
+        border-bottom-color: rgba(255,255,255,0.1);
+        border-right-color: rgba(255,255,255,0.1);
+        border-radius: 22px;
+        box-shadow: 0 20px 45px rgba(0,0,0,0.6), inset 0 1px 1px rgba(255,255,255,0.35);
+        z-index: 99999;
+        overflow: hidden;
+        transform-origin: top right;
+        opacity: 0;
+        transform: scale(0.75) translateY(-8px);
+        transition: transform 0.34s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.22s ease;
+    `;
+
+    popup.innerHTML = `
+        <div id="pl-popup-remove-btn" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: #ff453a; font-size: 14.5px; font-weight: 600; cursor: pointer;">
+            <span>Remove from Library</span>
+            <i class="fas fa-trash-alt" style="font-size: 13.5px;"></i>
+        </div>
+    `;
+
+    document.body.appendChild(popup);
+
+    requestAnimationFrame(() => {
+        popup.style.opacity = '1';
+        popup.style.transform = 'scale(1) translateY(0)';
+    });
+
+    document.getElementById('pl-popup-remove-btn').onclick = () => {
+        closeAllPlaylistPopups();
+        confirmRemoveFromPlaylist(null, playlistName, songIdx);
+    };
+}
+
+function closeAllPlaylistPopups() {
+    const headerPopup = document.getElementById('playlist-header-popup');
+    if (headerPopup && headerPopup.style.display === 'block') {
+        headerPopup.style.opacity = '0';
+        headerPopup.style.transform = 'scale(0.75) translateY(-8px)';
+        setTimeout(() => { headerPopup.style.display = 'none'; }, 200);
+    }
+    const songPopup = document.getElementById('playlist-song-floating-popup');
+    if (songPopup) {
+        songPopup.style.opacity = '0';
+        songPopup.style.transform = 'scale(0.75) translateY(-8px)';
+        setTimeout(() => { songPopup.remove(); }, 200);
+    }
+}
+
+document.addEventListener('click', closeAllPlaylistPopups);
+
+function playPlaylistOrder(playlistName, shuffle = false) {
+    const entries = userLibrary.playlists[playlistName] || [];
+    const validIndices = entries.map(e => resolveSongIndex(e)).filter(idx => idx !== -1 && playlist[idx]);
+    if (validIndices.length === 0) return;
+
+    const chosenIdx = shuffle 
+        ? validIndices[Math.floor(Math.random() * validIndices.length)] 
+        : validIndices[0];
+
+    loadSong(chosenIdx);
+    if (audio) audio.play();
+    updatePlayIcons(true);
+}
+
 function updatePlayingUI() {
-    // 1. Purani saari highlights aur animations hatao
     document.querySelectorAll('.song-item h4').forEach(h4 => h4.style.color = 'white');
     document.querySelectorAll('.playing-animation').forEach(a => a.remove());
 
-    if (!audio || !audio.src) return;
+    if (typeof currentIndex !== 'number' || currentIndex < 0) return;
 
-    // 2. Sabhi gaano ki list mein current gaana dhoondho
     const allItems = document.querySelectorAll('.song-item');
-    allItems.forEach((item, idx) => {
-        const infoContainer = item.querySelector('.song-info-container');
-        const onclickAttr = infoContainer ? infoContainer.getAttribute('onclick') : null;
-        const match = onclickAttr ? onclickAttr.match(/loadSong\((\d+)\)/) : null;
+    allItems.forEach((item) => {
+        let itemIdx = -1;
+
+        if (item.dataset.songIdx !== undefined) {
+            itemIdx = parseInt(item.dataset.songIdx);
+        } else {
+            const infoContainer = item.querySelector('.song-info-container');
+            const onclickAttr = infoContainer ? infoContainer.getAttribute('onclick') : null;
+            const match = onclickAttr ? onclickAttr.match(/loadSong\((\d+)\)/) : null;
+            if (match) itemIdx = parseInt(match[1]);
+        }
         
-        if (match && parseInt(match[1]) === currentIndex) {
-            // 3. Naam ko green karo
+        if (itemIdx === currentIndex) {
             const title = item.querySelector('h4');
             if (title) title.style.color = '#1DB954';
 
-            // 4. Animation bars ko yahan dalo (Inject bars)
             const statusContainer = item.querySelector('.status-container') || item.querySelector('div[style*="display: flex"]');
             if (statusContainer) {
-                const isPaused = audio.paused;
-                // Pehle check karo animation hai ya nahi, fir dalo
+                const isPaused = audio ? audio.paused : true;
                 if (!statusContainer.querySelector('.playing-animation')) {
                     const animDiv = document.createElement('div');
                     animDiv.className = `playing-animation ${isPaused ? 'paused' : ''}`;
                     animDiv.innerHTML = `<span></span><span></span><span></span>`;
-                    statusContainer.prepend(animDiv); // Bars ko menu button se pehle dalo
+                    statusContainer.prepend(animDiv);
                 }
             }
         }
@@ -1363,68 +1540,106 @@ function updatePlayingUI() {
 }
 
 
-
-
-/**
- * Playlist detail se wapas Library par jaane ka logic
- */
 function backToLibraryPlaylists() {
-    // 1. Ye lines buttons (Download, Playlist, Fav) ko wapas dikhati hain
+    closeAllPlaylistPopups();
+    const libScreen = document.getElementById('library-screen');
+    if (libScreen) libScreen.style.setProperty('background', '#000000', 'important');
+
+    const libHeader = document.querySelector('#library-screen .playlist-header') || document.querySelector('.library-header');
+    if(libHeader) libHeader.style.removeProperty('display');
+
     const subNavs = document.querySelectorAll('.library-sub-nav');
     subNavs.forEach(nav => nav.style.setProperty('display', 'flex', 'important'));
-    
-    // 2. Full screen color ko wapas default black karo
-    // document.documentElement use karne se upar ka black area bhi reset hoga
-    document.documentElement.style.setProperty('--pl-pl-bg-color', '#121212');
-    document.documentElement.style.setProperty('--pl-bg-color', '#121212');
-    
-    // 3. Wapas library ki main screen par jao
+    document.documentElement.style.setProperty('--pl-pl-bg-color', '#000000');
+    document.documentElement.style.setProperty('--pl-bg-color', '#000000');
     switchLibraryView('playlists');
 }
 
 
-
-/**
- * Playlist ke andar se gaana delete karne ka logic
- */
 function confirmRemoveFromPlaylist(e, playlistName, songIdx) {
-    e.stopPropagation();
+    if (e) e.stopPropagation();
     if(confirm("Remove this song from " + playlistName + "?")) {
-        userLibrary.playlists[playlistName] = userLibrary.playlists[playlistName].filter(idx => idx !== songIdx);
+        const songKey = getSongKey(playlist[songIdx]);
+        userLibrary.playlists[playlistName] = userLibrary.playlists[playlistName].filter(item => item !== songKey && item !== songIdx);
         saveLibraryToDisk();
-        openPlaylistDetail(playlistName); // UI Refresh
+        openPlaylistDetail(playlistName);
     }
 }
 
+
 /* ================= STEP 4: CREATE PLAYLIST POPUP LOGIC ================= */
 
-/**
- * Nayi playlist confirm karke gaana auto-add karne ka logic
- */
+function saveAndCloseModal() {
+    const modal = document.getElementById('action-modal');
+    if(modal) modal.style.display = 'none';
+    currentModalIndex = null;
+}
+
+function showNewPlaylistPrompt() {
+    const promptModal = document.getElementById('playlist-name-modal');
+    if (promptModal) {
+        promptModal.style.display = 'flex';
+        const input = document.getElementById('new-playlist-input');
+        if (input) input.focus();
+    }
+}
+
+function closePlaylistPrompt() {
+    const promptModal = document.getElementById('playlist-name-modal');
+    if (promptModal) {
+        promptModal.style.display = 'none';
+        const input = document.getElementById('new-playlist-input');
+        if (input) input.value = "";
+    }
+}
+
+function saveAndCloseModal() {
+    const modal = document.getElementById('action-modal');
+    if(modal) modal.style.display = 'none';
+    currentModalIndex = null;
+    currentModalIndices = [];
+    if (isMultiSelectMode) exitMultiSelectMode();
+}
+
+function showNewPlaylistPrompt() {
+    const promptModal = document.getElementById('playlist-name-modal');
+    if (promptModal) {
+        promptModal.style.zIndex = '100006';
+        promptModal.style.display = 'flex';
+        const input = document.getElementById('new-playlist-input');
+        if (input) input.focus();
+    }
+}
+
+function closePlaylistPrompt() {
+    const promptModal = document.getElementById('playlist-name-modal');
+    if (promptModal) {
+        promptModal.style.display = 'none';
+        const input = document.getElementById('new-playlist-input');
+        if (input) input.value = "";
+    }
+}
+
 function confirmCreatePlaylist() {
     const nameInput = document.getElementById('new-playlist-input');
     const name = nameInput.value.trim();
 
     if (name) {
-        // 1. Check karo agar ye naam pehle se toh nahi hai
         if (!userLibrary.playlists[name]) {
+            const keys = currentModalIndices.map(i => getSongKey(playlist[i])).filter(Boolean);
+            userLibrary.playlists[name] = [...new Set(keys)];
             
-            // 2. Nayi playlist array banao aur current gaana dalo
-            userLibrary.playlists[name] = [currentModalIndex]; 
+            saveLibraryToDisk();
             
-            // 3. Storage mein permanent save karo
-            saveLibraryToDisk(); 
-            
-            // 4. UI saaf karo aur popups band karo
             nameInput.value = "";
             document.getElementById('playlist-name-modal').style.display = 'none';
             document.getElementById('action-modal').style.display = 'none';
             
-            alert(`Playlist "${name}" created and song added!`);
-            
-            // 5. Agar user Library screen par hai, toh turant refresh karo
+            showTempMessage(` "${name}" created (${keys.length} songs)`);
+            if (isMultiSelectMode) exitMultiSelectMode();
+            if(typeof renderHomeScreen === "function") renderHomeScreen();
             if(document.getElementById('library-screen').style.display === 'block') {
-                renderLibraryContent('playlists'); 
+                renderLibraryContent('playlists');
             }
         } else {
             alert("This playlist name already exists!");
@@ -1434,96 +1649,19 @@ function confirmCreatePlaylist() {
     }
 }
 
-/**
- * Modal band karne ka simple helper function
- */
-function saveAndCloseModal() {
-    const modal = document.getElementById('action-modal');
-    if(modal) modal.style.display = 'none';
-    currentModalIndex = null;
-}
-/* ================= STEP 5: MISSING UI FUNCTIONS ================= */
 
-/**
- * Nayi Playlist banane ka popup (input field) dikhane ke liye
- */
-function showNewPlaylistPrompt() {
-    const promptModal = document.getElementById('playlist-name-modal');
-    if (promptModal) {
-        promptModal.style.display = 'block';
-        // Input field par auto-focus karne ke liye
-        const input = document.getElementById('new-playlist-input');
-        if (input) input.focus();
-    }
-}
-
-/**
- * Nayi Playlist banane ka popup band karne ke liye
- */
-function closePlaylistPrompt() {
-    const promptModal = document.getElementById('playlist-name-modal');
-    if (promptModal) {
-        promptModal.style.display = 'none';
-        const input = document.getElementById('new-playlist-input');
-        if (input) input.value = ""; // Input clear kar dega
-    }
-}
-
-/**
- * Nayi playlist confirm karke sirf SELECTED gaana add karna
- */
-function confirmCreatePlaylist() {
-    const nameInput = document.getElementById('new-playlist-input');
-    const name = nameInput.value.trim();
-
-    if (name) {
-        if (!userLibrary.playlists[name]) {
-            
-            // POSSIBLITY FIX: Pehle poora array ja raha tha, ab sirf selected index jayega
-            // Hum ek naya array [ ] banayenge jisme sirf currentModalIndex hoga
-            userLibrary.playlists[name] = [currentModalIndex];
-            
-            saveLibraryToDisk(); // Permanent save
-            
-            // UI Cleanup
-            nameInput.value = "";
-            document.getElementById('playlist-name-modal').style.display = 'none';
-            document.getElementById('action-modal').style.display = 'none';
-            
-            alert(`Playlist "${name}" created with 1 song.`);
-            
-            if(document.getElementById('library-screen').style.display === 'block') {
-                renderLibraryContent('playlists');
-            }
-        } else {
-            alert("This playlist name already exists!");
-        }
-    }
-}
-
-/**
- * 7 Poori Playlist delete karne ka function
- */
 function deletePlaylist(playlistName) {
-    // 1. User se confirmation lo
     if (confirm(`Are you sure you want to delete "${playlistName}"?`)) {
-        
-        // 2. userLibrary se woh playlist mita do
         delete userLibrary.playlists[playlistName];
-        
-        // 3. Agar uski koi custom thumbnail (photo) hai toh use bhi mita do
         if (userLibrary.playlistThumbs && userLibrary.playlistThumbs[playlistName]) {
             delete userLibrary.playlistThumbs[playlistName];
         }
-
-        // 4. Storage mein save karo
         saveLibraryToDisk();
-
-        // 5. UI refresh karo aur wapas Library view par jao
+        if(typeof renderHomeScreen === "function") renderHomeScreen();
         backToLibraryPlaylists();
-        alert("Playlist deleted successfully.");
     }
 }
+
 
 
 /* ================= NAVIGATION & SEARCH ================= */
@@ -1539,16 +1677,18 @@ function switchTab(tabName) {
         document.getElementById('library-screen').style.display = 'block';
         document.getElementById('tab-library').classList.add('active');
         
-        // --- FIX STARTS HERE ---
-        // 1. Library Title aur Sub-Nav (Download, Playlist buttons) wapas dikhao
-        const libHeader = document.querySelector('.library-header');
-        if(libHeader) libHeader.style.display = 'block'; 
+                closeAllPlaylistPopups();
+        const libScreen = document.getElementById('library-screen');
+        if (libScreen) libScreen.style.setProperty('background', '#000000', 'important');
+
+        const libHeader = document.querySelector('#library-screen .playlist-header') || document.querySelector('.library-header');
+        if(libHeader) libHeader.style.removeProperty('display'); 
         
         const subNavs = document.querySelectorAll('.library-sub-nav');
         subNavs.forEach(nav => nav.style.setProperty('display', 'flex', 'important'));
 
-        // 2. Color reset karo taaki black patti na aaye
-        document.documentElement.style.setProperty('--pl-bg-color', '#121212');
+        document.documentElement.style.setProperty('--pl-bg-color', '#000000');
+
 
         // 3. Default view 'playlists' par set karo
         renderLibraryContent('playlists'); 
@@ -1718,36 +1858,70 @@ function renderSearchRow(title, artist, img, data, type, target) {
     div.className = 'song-item'; 
     div.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; width: 100%; box-sizing: border-box;";
     
-    let action, badge, indexForMenu;
+    let action, badge;
     if (type === 'cloudinary') {
         action = `playSelectedCloudSong(${JSON.stringify(data).replace(/"/g, '&quot;')})`;
         badge = '☁️ Cloud';
-        indexForMenu = 0; 
     } else if (type === 'drive') {
         action = `fetchMusicMeta('${data}', '${title.replace(/'/g, "\\'")}')`;
         badge = '📁 Drive';
-        indexForMenu = data;
     } else {
         badge = '💿 Library';
         action = `loadSong(${data}); maximizePlayer();`;
-        indexForMenu = data;
     }
 
     div.innerHTML = `
-        <div class="song-info-container" onclick="${action}" style="display: flex !important; align-items: center !important; flex: 1 !important; padding: 0px 10px !important; cursor: pointer;">
+        <div class="song-info-container" onclick="${action}" style="display: flex !important; align-items: center !important; flex: 1 !important; padding: 0px 10px !important; cursor: pointer; min-width: 0;">
             <img src="${img}" style="width: 48px !important; height: 48px !important; border-radius: 6px !important; object-fit: cover !important; flex-shrink: 0 !important;">
-            <div style="margin-left: 14px !important; display: flex !important; flex-direction: column !important; justify-content: center !important; overflow: hidden !important; flex: 1 !important;">
+            <div style="margin-left: 14px !important; display: flex !important; flex-direction: column !important; justify-content: center !important; overflow: hidden !important; flex: 1 !important; min-width: 0;">
                 <h4 style="font-size: 15px !important; margin: 0 !important; color: white !important; white-space: nowrap !important; text-overflow: ellipsis !important; overflow: hidden !important; font-weight: 500 !important; line-height: 1.2 !important;">${title}</h4>
                 <p style="font-size: 12px !important; margin: 3px 0 0 !important; color: #8e8e93 !important; white-space: nowrap !important; text-overflow: ellipsis !important; overflow: hidden !important;">${badge} • ${artist}</p>
             </div>
         </div>
 
-        <div class="song-menu-btn" onclick="event.stopPropagation(); openSongMenu(event, ${indexForMenu})" style="padding: 10px 16px !important; display: flex !important; align-items: center !important; cursor: pointer;">
+        <div class="song-menu-btn" style="padding: 10px 16px !important; display: flex !important; align-items: center !important; cursor: pointer; flex-shrink: 0;">
             <i class="fas fa-ellipsis-v" style="color: #8e8e93 !important; font-size: 14px !important;"></i>
         </div>
     `;
+
+    const menuBtn = div.querySelector('.song-menu-btn');
+    menuBtn.onclick = (e) => {
+        e.stopPropagation();
+        let realIndex = -1;
+
+        if (type === 'cloudinary') {
+            realIndex = playlist.findIndex(p => p && p.url === data.url);
+            if (realIndex === -1) {
+                playlist.push(data);
+                realIndex = playlist.length - 1;
+                savePlaylistToDisk();
+                renderPlaylist();
+            }
+        } else if (type === 'drive') {
+            realIndex = playlist.findIndex(p => p && p.driveId === data);
+            if (realIndex === -1) {
+                playlist.push({
+                    name: title,
+                    artist: artist || "Google Drive",
+                    url: "",
+                    img: img || defaultImg,
+                    isDrive: true,
+                    driveId: data
+                });
+                realIndex = playlist.length - 1;
+                savePlaylistToDisk();
+                renderPlaylist();
+            }
+        } else {
+            realIndex = data;
+        }
+
+        openSongMenu(e, realIndex);
+    };
+
     target.appendChild(div);
 }
+
 
 // 3. CLOUD PLAYBACK EXECUTION
 function playSelectedCloudSong(song) {
@@ -2039,30 +2213,44 @@ function switchLibraryView(view) {
 function renderLibraryContent(view = 'all') {
     const container = document.getElementById('library-content-area');
     if (!container) return;
-    container.innerHTML = ""; container.classList.remove('grid-view'); 
+    container.innerHTML = ""; 
+    container.classList.remove('grid-view'); 
+    container.style.removeProperty('align-content');
+    container.style.removeProperty('grid-auto-rows');
+    container.style.removeProperty('row-gap');
 
     if (view === 'playlists') {
         container.classList.add('grid-view'); 
+        container.style.setProperty('align-content', 'start', 'important');
+        container.style.setProperty('grid-auto-rows', 'max-content', 'important');
+        container.style.setProperty('row-gap', '18px', 'important');
+
         Object.keys(userLibrary.playlists).forEach(name => {
-            const thumb = userLibrary.playlistThumbs[name] || 'https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?q=80&w=300';
+            const entries = userLibrary.playlists[name] || [];
+            const firstIdx = entries.map(e => resolveSongIndex(e)).find(i => i !== -1 && playlist[i]);
+            const autoThumb = (firstIdx !== undefined && playlist[firstIdx]?.img) ? playlist[firstIdx].img : defaultImg;
+            const thumb = (userLibrary.playlistThumbs && userLibrary.playlistThumbs[name]) || autoThumb;
+
             const div = document.createElement('div');
             div.className = "playlist-card";
-            div.innerHTML = `<div class="playlist-thumb-container" onclick="openPlaylistDetail('${name}')"><img src="${thumb}"></div><h4>${name}</h4>`;
+            div.style.height = "auto";
+            div.innerHTML = `<div class="playlist-thumb-container" onclick="openPlaylistDetail('${name.replace(/'/g, "\\'")}')"><img src="${thumb}"></div><h4>${name}</h4>`;
             container.appendChild(div);
         });
     } 
+ 
     else if (view === 'down') { renderDownloadedSongs(); } 
     else if (view === 'fav') { renderSongList(userLibrary.favourites, container, "No favorites."); } 
     else { renderSongList(userLibrary.songs, container, "Library empty."); }
 }
 
-function renderSongList(indices, container, msg) {
-    if (!indices || indices.length === 0) { container.innerHTML = `<p style="text-align:center; padding:20px;">${msg}</p>`; return; }
-    indices.forEach(idx => {
+function renderSongList(entries, container, msg) {
+    const validIndices = (entries || []).map(e => resolveSongIndex(e)).filter(idx => idx !== -1 && playlist[idx]);
+    if (validIndices.length === 0) { container.innerHTML = `<p style="text-align:center; padding:20px;">${msg}</p>`; return; }
+    validIndices.forEach(idx => {
         const song = playlist[idx];
         const div = document.createElement('div');
         div.className = "song-item";
-        // 🟢 Yahan bhi status-container add kar diya
         div.innerHTML = `
             <div class="song-info-container" onclick="loadSong(${idx});">
                 <img src="${song.img || defaultImg}">
@@ -2071,8 +2259,9 @@ function renderSongList(indices, container, msg) {
             <div class="status-container" style="display: flex; align-items: center; padding-right: 15px;"></div>`;
         container.appendChild(div);
     });
-    updatePlayingUI(); // 🟢 Sync status
+    updatePlayingUI();
 }
+
 
 
 
@@ -2151,21 +2340,24 @@ function createHomeRow(title, indices, showSeeAll) {
             </div>
             <div class="scroll-row" style="display:flex; overflow-x:auto; gap:15px; scrollbar-width:none; padding-bottom:5px;">`;
 
-    indices.forEach(idx => {
-        const s = playlist[idx];
+        indices.forEach(entry => {
+        const idx = resolveSongIndex(entry);
+        const s = idx !== -1 ? playlist[idx] : null;
         if(s) {
             row += `
                 <div class="home-card" onclick="loadSong(${idx});" style="min-width:145px; max-width:145px; cursor:pointer;">
                     <img src="${s.img || defaultImg}" style="width:145px; height:145px; border-radius:12px; object-fit:cover; box-shadow:0 8px 20px rgba(0,0,0,0.5); background:#1c1c1e;">
-                    <p style="margin:10px 0 2px; font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.name}</p>
-                    <span style="font-size:11px; color:#8e8e93;">${s.artist}</span>
+                                      <p style="margin:10px 0 2px; font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.name}</p>
+                    <span style="display:block; font-size:11px; color:#8e8e93; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.artist}</span>
                 </div>`;
+
         }
     });
 
     row += `</div></div>`;
     return row;
 }
+
 
 // Full History View (See All)
 function showFullRecentList() {
@@ -2259,135 +2451,7 @@ window.addEventListener('offline', () => renderPlaylist());
 
 function formatTime(s) { let m = Math.floor(s / 60), sc = Math.floor(s % 60); return `${m}:${sc < 10 ? '0' + sc : sc}`; }
 
-/* ================= FEATURE: ADD TO PLAYLIST LOGIC ================= */
 
-/**
- * Modal ko band karne aur UI saaf karne ka function
- */
-function saveAndCloseModal() {
-    const modal = document.getElementById('action-modal');
-    if(modal) modal.style.display = 'none';
-    currentModalIndex = null;
-}
-
-/**
- * Playlist modal ke andar playlists render karna
- */
-function renderModalPlaylists() {
-    const container = document.getElementById('modal-playlists-list');
-    if(!container) return;
-    container.innerHTML = "";
-
-    Object.keys(userLibrary.playlists).forEach(name => {
-        // Check karo ki gaana pehle se is playlist mein hai ya nahi
-        const isAdded = userLibrary.playlists[name].includes(currentModalIndex);
-        const safeId = name.replace(/\s/g, '');
-        
-        const div = document.createElement('div');
-        div.className = "modal-option";
-        div.onclick = () => toggleTick('playlist', name);
-        div.innerHTML = `
-            <i class="fas fa-list-ul"></i>
-            <span>${name}</span>
-            <i class="fas fa-check-circle tick-icon ${isAdded ? 'active' : ''}" id="tick-pl-${safeId}"></i>
-        `;
-        container.appendChild(div);
-    });
-}
-
-/**
- * Kisi playlist ya library mein gaana add/remove (tick) karna
- */
-function toggleTick(type, playlistName = null) {
-    const tickId = playlistName ? `tick-pl-${playlistName.replace(/\s/g, '')}` : `tick-${type}`;
-    const tickIcon = document.getElementById(tickId);
-    
-    if (!tickIcon) return;
-
-    const isActive = tickIcon.classList.contains('active');
-    
-    if (playlistName) {
-        // Playlist logic: Add or Remove
-        if (!isActive) {
-            userLibrary.playlists[playlistName].push(currentModalIndex);
-            tickIcon.classList.add('active');
-        } else {
-            userLibrary.playlists[playlistName] = userLibrary.playlists[playlistName].filter(idx => idx !== currentModalIndex);
-            tickIcon.classList.remove('active');
-        }
-    } else {
-        // Library or Favourite logic
-        const targetArray = type === 'library' ? userLibrary.songs : userLibrary.favourites;
-        if (!isActive) {
-            targetArray.push(currentModalIndex);
-            tickIcon.classList.add('active');
-        } else {
-            const index = targetArray.indexOf(currentModalIndex);
-            if (index > -1) targetArray.splice(index, 1);
-            tickIcon.classList.remove('active');
-        }
-    }
-    // Storage mein save karo taaki refresh par na udde
-    saveLibraryToDisk();
-}
-
-/**
- * Gaane ka menu khulne par ya Player se '+' dabane par modal dikhao
- */
-function handleMenuAddPlaylist() {
-    // 1. Agar gaane ki list wala menu khula hai toh use band karo
-    const songMenu = document.getElementById('song-options-menu');
-    if(songMenu) songMenu.style.display = 'none'; 
-
-    // 2. Index set karo
-    currentModalIndex = selectedMenuIndex; 
-    
-    if (currentModalIndex === null || currentModalIndex === undefined) return;
-
-    const song = playlist[currentModalIndex];
-
-    // 3. Modal UI update
-    document.getElementById('modal-song-name').innerText = song.name;
-    document.getElementById('modal-song-artist').innerText = song.artist;
-
-    // 4. Tick status update
-    updateTickUI('library', userLibrary.songs.includes(currentModalIndex));
-    updateTickUI('favourite', userLibrary.favourites.includes(currentModalIndex));
-
-    renderModalPlaylists();
-    document.getElementById('action-modal').style.display = 'block';
-}
-
-function updateTickUI(type, status) {
-    const tick = document.getElementById(`tick-${type}`);
-    if(tick) status ? tick.classList.add('active') : tick.classList.remove('active');
-}
-
-function handleMenuAddPlaylistFromPlayer() {
-    selectedMenuIndex = currentIndex; 
-    handleMenuAddPlaylist(); 
-}
-
-/**
- * Nayi Playlist banane ka logic
- */
-function confirmCreatePlaylist() {
-    const nameInput = document.getElementById('new-playlist-input');
-    const name = nameInput.value.trim();
-
-    if (name) {
-        if (!userLibrary.playlists[name]) {
-            userLibrary.playlists[name] = [currentModalIndex];
-            saveLibraryToDisk();
-            nameInput.value = "";
-            document.getElementById('playlist-name-modal').style.display = 'none';
-            saveAndCloseModal();
-            alert(`Created & Added to "${name}"`);
-        } else {
-            alert("Playlist already exists!");
-        }
-    }
-}
 /**
  * Equalizer bars generate karne ka function
  */
@@ -2432,22 +2496,74 @@ function uploadPlaylistCover(event, playlistName) {
     }
 }
 
-/**
-/* ================= ADAPTIVE COLOR FIX ================= */
+/* ================= ADAPTIVE COLOR FIX (FULL SCREEN CONNECTED) ================= */
 function updatePlaylistAdaptiveColor(imgSrc) {
-    const img = new Image();
-    img.crossOrigin = "Anonymous";
-    img.src = imgSrc;
-    img.onload = function() {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        canvas.width = 1; canvas.height = 1;
-        ctx.drawImage(img, 0, 0, 1, 1);
-        const d = ctx.getImageData(0,0,1,1).data;
-        const rgb = `rgb(${Math.floor(d[0]*0.6)},${Math.floor(d[1]*0.6)},${Math.floor(d[2]*0.6)})`;
-        document.documentElement.style.setProperty('--pl-bg-color', rgb);
+    const applyGradient = (r, g, b) => {
+        const topR = Math.floor(r * 0.65);
+        const topG = Math.floor(g * 0.65);
+        const topB = Math.floor(b * 0.65);
+        const midR = Math.floor(r * 0.30);
+        const midG = Math.floor(g * 0.30);
+        const midB = Math.floor(b * 0.30);
+
+        const fullGradient = `linear-gradient(180deg, rgb(${topR},${topG},${topB}) 0%, rgb(${midR},${midG},${midB}) 45%, #000000 100%)`;
+
+        document.documentElement.style.setProperty('--pl-bg-color', `rgb(${topR},${topG},${topB})`);
+
+        const libScreen = document.getElementById('library-screen');
+        const contentArea = document.getElementById('library-content-area');
+
+        if (libScreen) {
+            libScreen.style.removeProperty('min-height');
+            libScreen.style.setProperty('background', fullGradient, 'important');
+        }
+        if (contentArea) {
+            contentArea.style.setProperty('background', 'transparent', 'important');
+        }
     };
-} // 🟢 File ends here with correct bracket balance
+
+    const img = new Image();
+    if (!imgSrc.startsWith('data:')) {
+        img.crossOrigin = "Anonymous";
+    }
+
+    img.onload = function() {
+        try {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 10;
+            canvas.height = 10;
+            ctx.drawImage(img, 0, 0, 10, 10);
+            const data = ctx.getImageData(2, 2, 6, 6).data;
+
+            let bestR = 110, bestG = 55, bestB = 85, maxScore = -1;
+            for (let i = 0; i < data.length; i += 4) {
+                const r = data[i], g = data[i + 1], b = data[i + 2];
+                const max = Math.max(r, g, b), min = Math.min(r, g, b);
+                const saturation = max - min;
+                const brightness = (r + g + b) / 3;
+                if (brightness > 25 && brightness < 230) {
+                    const score = saturation * 1.5 + brightness * 0.4;
+                    if (score > maxScore) {
+                        maxScore = score;
+                        bestR = r; bestG = g; bestB = b;
+                    }
+                }
+            }
+            applyGradient(bestR, bestG, bestB);
+        } catch (e) {
+            applyGradient(110, 55, 85);
+        }
+    };
+
+    img.onerror = function() {
+        applyGradient(110, 55, 85);
+    };
+
+    img.src = imgSrc;
+}
+
+
 
 /* =================  LOCAL STORAGE ENGINE (V27 + PERSISTENT) ================= */
 
@@ -2559,9 +2675,16 @@ function openSongMenu(e, index) {
     const x = e.clientX || (e.touches && e.touches[0].clientX);
     const y = e.clientY || (e.touches && e.touches[0].clientY);
     
-    menu.style.display = 'block';
-    menu.style.top = `${y}px`;
-    menu.style.left = `${x - 160}px`;
+        menu.style.display = 'block';
+    menu.style.zIndex = '99999';
+    menu.style.top = `${Math.min(y, window.innerHeight - 210)}px`;
+    menu.style.left = `${Math.max(16, x - 160)}px`;
+
+    const actionModal = document.getElementById('action-modal');
+    if (actionModal) actionModal.style.zIndex = '100000';
+    const plPromptModal = document.getElementById('playlist-name-modal');
+    if (plPromptModal) plPromptModal.style.zIndex = '100001';
+
 
     menu.innerHTML = `
         <div class="menu-item" onclick="handleMenuAddPlaylist()">
@@ -2573,6 +2696,9 @@ function openSongMenu(e, index) {
         <div class="menu-item" onclick="handleDownload()">
             <i class="fas fa-download"></i> Download Offline
         </div>
+              <div class="menu-item" onclick="document.getElementById('song-options-menu').style.display='none'; enterMultiSelectMode(${index});">
+            <i class="fas fa-check-circle"></i> Select Songs
+        </div>
         <div class="menu-item" onclick="handleDeleteSong()" style="color: #ff453a; border-top: 1px solid rgba(255,255,255,0.1); margin-top: 5px; padding-top: 10px;">
             <i class="fas fa-trash"></i> Remove from Library
         </div>
@@ -2581,6 +2707,232 @@ function openSongMenu(e, index) {
     const song = playlist[index];
     if (song) updateMediaSession(song);
 }
+
+/* =================  MULTI-SELECT ENGINE ================= */
+function enterMultiSelectMode(initialIndex = null) {
+    isMultiSelectMode = true;
+    selectedSongIndices.clear();
+    if (initialIndex !== null && initialIndex !== undefined) {
+        selectedSongIndices.add(initialIndex);
+    }
+
+    playlist.forEach((song, i) => {
+        if (!song) return;
+        const row = document.getElementById(`browse-row-${i}`);
+        if (!row) return;
+
+        const infoBox = row.querySelector('.song-info-container');
+        if (infoBox && !infoBox.querySelector('.multi-select-check')) {
+            const checkDiv = document.createElement('div');
+            checkDiv.className = 'multi-select-check';
+            checkDiv.style.cssText = 'margin-right: 12px; flex-shrink: 0; font-size: 20px; color: rgba(255,255,255,0.35);';
+            checkDiv.innerHTML = '<i class="far fa-circle"></i>';
+            infoBox.prepend(checkDiv);
+        }
+
+        const rightControls = row.children[1];
+        if (rightControls) rightControls.style.display = 'none';
+
+        applyRowSelectionUI(i);
+    });
+
+    updateMultiSelectBar();
+}
+
+function exitMultiSelectMode() {
+    isMultiSelectMode = false;
+    selectedSongIndices.clear();
+
+    const bar = document.getElementById('multi-select-bar');
+    if (bar) bar.remove();
+
+    playlist.forEach((song, i) => {
+        if (!song) return;
+        const row = document.getElementById(`browse-row-${i}`);
+        if (!row) return;
+
+        row.style.background = '';
+        row.style.borderRadius = '';
+
+        const checkDiv = row.querySelector('.multi-select-check');
+        if (checkDiv) checkDiv.remove();
+
+        const rightControls = row.children[1];
+        if (rightControls) rightControls.style.display = 'flex';
+    });
+}
+
+
+function applyRowSelectionUI(index) {
+    const row = document.getElementById(`browse-row-${index}`);
+    if (!row) return;
+
+    const isSelected = selectedSongIndices.has(index);
+    row.style.background = isSelected ? "rgba(255, 59, 48, 0.14)" : "";
+    row.style.borderRadius = isSelected ? "12px" : "";
+
+    const iconWrap = row.querySelector('.song-info-container > div:first-child');
+    const icon = iconWrap ? iconWrap.querySelector('i') : null;
+    if (iconWrap && icon) {
+        iconWrap.style.color = isSelected ? '#ff3b30' : 'rgba(255,255,255,0.35)';
+        icon.className = isSelected ? 'fas fa-check-circle' : 'far fa-circle';
+    }
+}
+
+function toggleSongSelection(index) {
+    if (selectedSongIndices.has(index)) {
+        selectedSongIndices.delete(index);
+    } else {
+        selectedSongIndices.add(index);
+    }
+    applyRowSelectionUI(index);
+    updateMultiSelectBar();
+}
+
+function toggleSelectAllSongs() {
+    const selectAll = selectedSongIndices.size !== playlist.length;
+    selectedSongIndices.clear();
+    playlist.forEach((s, i) => {
+        if (!s) return;
+        if (selectAll) selectedSongIndices.add(i);
+        applyRowSelectionUI(i);
+    });
+    updateMultiSelectBar();
+}
+
+
+function updateMultiSelectBar() {
+    let bar = document.getElementById('multi-select-bar');
+    if (!isMultiSelectMode) {
+        if (bar) bar.remove();
+        return;
+    }
+
+    if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'multi-select-bar';
+                const miniPlayer = document.getElementById('mini-player');
+        const hasMiniPlayer = miniPlayer && miniPlayer.style.display !== 'none' && miniPlayer.offsetHeight > 0;
+        const bottomOffset = hasMiniPlayer ? '162px' : '92px';
+
+        bar.style.cssText = `
+            position: fixed;
+            bottom: ${bottomOffset};
+            left: 14px;
+            right: 14px;
+            padding: 12px 14px;
+            background: linear-gradient(145deg, rgba(28,28,32,0.88) 0%, rgba(18,18,22,0.82) 100%);
+            backdrop-filter: blur(22px) saturate(180%);
+            -webkit-backdrop-filter: blur(22px) saturate(180%);
+            border: 1px solid rgba(255,255,255,0.22);
+            border-radius: 22px;
+            box-shadow: 0 18px 40px rgba(0,0,0,0.75);
+            z-index: 99998;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        `;
+        document.body.appendChild(bar);
+    }
+
+
+    const count = selectedSongIndices.size;
+    const allSelected = count === playlist.length && count > 0;
+
+    bar.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 8px;">
+            <button onclick="exitMultiSelectMode()" style="background: rgba(255,255,255,0.12); border: none; color: white; padding: 8px 12px; border-radius: 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;">Cancel</button>
+            <button onclick="toggleSelectAllSongs()" style="background: rgba(255,255,255,0.12); border: none; color: #0a84ff; padding: 8px 11px; border-radius: 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;">${allSelected ? 'None' : 'All'} (${count})</button>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+            <button onclick="bulkAddToPlaylist()" ${count === 0 ? 'disabled' : ''} style="background: #ffffff; border: none; color: #000; padding: 8px 13px; border-radius: 14px; font-size: 12.5px; font-weight: 700; cursor: pointer; opacity: ${count === 0 ? '0.4' : '1'};">
+                + Playlist
+            </button>
+            <button onclick="bulkDeleteFromLibrary()" ${count === 0 ? 'disabled' : ''} style="background: rgba(255,59,48,0.22); border: 0.5px solid rgba(255,59,48,0.45); color: #ff453a; padding: 8px 12px; border-radius: 14px; font-size: 12.5px; font-weight: 700; cursor: pointer; opacity: ${count === 0 ? '0.4' : '1'};">
+                <i class="fas fa-trash-alt"></i>
+            </button>
+        </div>
+    `;
+}
+
+function bulkAddToPlaylist() {
+    if (selectedSongIndices.size === 0) return;
+    handleMenuAddPlaylist([...selectedSongIndices]);
+}
+
+async function bulkDeleteFromLibrary() {
+    const indices = [...selectedSongIndices].sort((a, b) => b - a);
+    if (indices.length === 0) return;
+
+    if (!confirm(`Remove ${indices.length} selected songs from library?`)) return;
+
+    let savedDrive = JSON.parse(localStorage.getItem('my_drive_songs')) || [];
+    const currentSongKey = playlist[currentIndex] ? getSongKey(playlist[currentIndex]) : null;
+    const deletedKeys = new Set();
+
+    indices.forEach(idx => {
+        const song = playlist[idx];
+        if (!song) return;
+
+        const key = getSongKey(song);
+        if (key) deletedKeys.add(key);
+
+        if (song.isLocal && song.localId && typeof musicDB !== 'undefined') {
+            try {
+                const tx = musicDB.transaction(["localSongs"], "readwrite");
+                tx.objectStore("localSongs").delete(song.localId);
+            } catch (err) {}
+        }
+        if (song.isDrive && song.driveId) {
+            savedDrive = savedDrive.filter(s => s.id !== song.driveId);
+        }
+        playlist.splice(idx, 1);
+    });
+
+    // UserLibrary playlists aur favourites se bhi deleted gaane saaf karo
+    if (typeof userLibrary !== 'undefined') {
+        if (Array.isArray(userLibrary.songs)) {
+            userLibrary.songs = userLibrary.songs.filter(k => !deletedKeys.has(k));
+        }
+        if (Array.isArray(userLibrary.favourites)) {
+            userLibrary.favourites = userLibrary.favourites.filter(k => !deletedKeys.has(k));
+        }
+        if (userLibrary.playlists) {
+            Object.keys(userLibrary.playlists).forEach(pl => {
+                userLibrary.playlists[pl] = userLibrary.playlists[pl].filter(k => !deletedKeys.has(k));
+            });
+        }
+        if (typeof saveLibraryToDisk === "function") saveLibraryToDisk();
+    }
+
+    localStorage.setItem('my_drive_songs', JSON.stringify(savedDrive));
+    savePlaylistToDisk();
+
+    // Current playing song ka index sync rakho taaki player hang na ho
+    if (playlist.length === 0) {
+        currentIndex = 0;
+        if (audio) { audio.pause(); audio.src = ""; }
+    } else if (currentSongKey) {
+        const newIdx = playlist.findIndex(s => s && getSongKey(s) === currentSongKey);
+        if (newIdx !== -1) {
+            currentIndex = newIdx;
+        } else {
+            currentIndex = Math.min(currentIndex, playlist.length - 1);
+            loadSong(currentIndex);
+        }
+    }
+
+    isMultiSelectMode = false;
+    selectedSongIndices.clear();
+    const bar = document.getElementById('multi-select-bar');
+    if (bar) bar.remove();
+
+    await renderPlaylist();
+    if (typeof renderHomeScreen === "function") renderHomeScreen();
+    showTempMessage(` Removed ${indices.length} songs`);
+}
+
 
 // 2. DELETE ENGINE
 async function handleDeleteSong() {
@@ -2813,11 +3165,568 @@ function renderCloudItem(song) {
 /* ============================================================ */
 
 
+/* =================  PLAYER MODE POPUP (STRAIGHT / PLAYLIST / SMART SHUFFLE) ================= */
+let playerQueueMode = localStorage.getItem('player_queue_mode') || 'straight'; // 'straight' | 'playlist' | 'smart'
+let activeLockedPlaylist = localStorage.getItem('active_locked_playlist') || null;
+let playlistPlayedTracker = new Set();
+let smartShuffleHistory = new Set();
+
+function resetPlaylistCycle(keepCurrent = true) {
+    playlistPlayedTracker.clear();
+    if (keepCurrent && typeof currentIndex === 'number') {
+        playlistPlayedTracker.add(currentIndex);
+    }
+}
+
+// Playlist ke andar se gaana chalane par us playlist ko auto-lock karo
+document.addEventListener('click', (e) => {
+    const insidePlaylist = e.target.closest('#playlist-internal-songs') || e.target.closest('.playlist-detail-header');
+    if (insidePlaylist) {
+        const titleEl = document.querySelector('#playlist-header-bg h1');
+        if (titleEl && titleEl.innerText.trim()) {
+            activeLockedPlaylist = titleEl.innerText.trim();
+            localStorage.setItem('active_locked_playlist', activeLockedPlaylist);
+            setTimeout(() => resetPlaylistCycle(true), 50);
+        }
+    }
+}, true);
+
+function getActivePlaylistIndices() {
+    if (typeof userLibrary === 'undefined' || !userLibrary.playlists) return [];
+
+    if (activeLockedPlaylist && userLibrary.playlists[activeLockedPlaylist]) {
+        const list = userLibrary.playlists[activeLockedPlaylist]
+            .map(entry => resolveSongIndex(entry))
+            .filter(idx => idx !== -1 && playlist[idx]);
+        if (list.includes(currentIndex)) return list;
+    }
+
+    for (const plName of Object.keys(userLibrary.playlists)) {
+        const list = userLibrary.playlists[plName]
+            .map(entry => resolveSongIndex(entry))
+            .filter(idx => idx !== -1 && playlist[idx]);
+        if (list.includes(currentIndex)) {
+            if (activeLockedPlaylist !== plName) {
+                activeLockedPlaylist = plName;
+                localStorage.setItem('active_locked_playlist', plName);
+                resetPlaylistCycle(true);
+            }
+            return list;
+        }
+    }
+    return [];
+}
+
+// ================= SMART SHUFFLE (LYRICS MOOD SCANNER + 1-TAP MOOD TAGS) =================
+let customSongMoods = JSON.parse(localStorage.getItem('custom_song_moods') || '{}');
+
+function getSongMoodKey(song) {
+    if (!song) return '';
+    return (song.url || `${song.name}_${song.artist}`).toLowerCase().trim();
+}
+
+function getSongPlaylists(songIdx) {
+    const names = [];
+    if (typeof userLibrary !== 'undefined' && userLibrary.playlists) {
+        Object.keys(userLibrary.playlists).forEach(plName => {
+            const indices = userLibrary.playlists[plName]
+                .map(entry => resolveSongIndex(entry))
+                .filter(idx => idx !== -1);
+            if (indices.includes(songIdx)) names.push(plName.toLowerCase());
+        });
+    }
+    return names;
+}
+
+// Saved ya cached lyrics nikalne ke liye helper
+function extractSongLyricsText(song, songIdx) {
+    if (!song) return '';
+    if (typeof song.lyrics === 'string') return song.lyrics;
+    if (Array.isArray(song.lyrics)) return song.lyrics.map(l => l.text || l.line || '').join(' ');
+
+    // Current playing song ki screen lyrics check karo
+    if (songIdx === currentIndex) {
+        const lyricBox = document.querySelector('#lyrics-container, .lyrics-content, #full-lyrics-box');
+        if (lyricBox && lyricBox.innerText) return lyricBox.innerText;
+    }
+
+    // LocalStorage lyrics cache check karo
+    try {
+        const cached = localStorage.getItem(`lyrics_${song.name}`) || localStorage.getItem(`lyric_${song.url}`);
+        if (cached) return cached;
+    } catch (e) {}
+
+    return '';
+}
+
+function detectSongCategoryAndMood(song, songIdx) {
+    const plNames = getSongPlaylists(songIdx).join(' ');
+    const lyricsText = extractSongLyricsText(song, songIdx);
+    const metaText = `${song.name || ''} ${song.artist || ''} ${song.category || ''} ${song.genre || ''} ${plNames}`.toLowerCase();
+    const fullText = `${metaText} ${lyricsText.toLowerCase()}`;
+
+    // 1. STRICT LANGUAGE / INDUSTRY LOCK
+    let category = 'bollywood';
+
+    const haryanviKeys = [
+        'haryanvi', 'masoom sharma', 'dhanda nyoliwala', 'raju punjabi', 'sapna choudhary',
+        'renuka panwar', 'khasa aala chahar', 'gulzaar chhaniwala', 'sumit goswami',
+        'billa sonipat', 'amit saini', 'rohtak', 'jaat', 'hooter', 'awara', 'amanraj gill',
+        'shiva choudhary', 'bhola', 'haryane'
+    ];
+
+    const punjabiKeys = [
+        'punjabi', 'sidhu moose', 'karan aujla', 'diljit', 'ap dhillon', 'shubh',
+        'guru randhawa', 'gurnam bhullar', 'harrdy sandhu', 'mankirt', 'parmish verma',
+        'ammy virk', 'nimrat khaira', 'jatt', 'lahore', 'pent straight', 'sohniye',
+        'bunny johal', 'harkirat sangha', 'garry sandhu', 'sharry mann', 'babbu maan',
+        'ohi yaar', 'beli', 'vairi', 'akhiyan', 'hanju', 'sardaar', 'gabru', 'kudi', 'mundeya'
+    ];
+
+    const englishKeys = [
+        'english', 'taylor swift', 'justin bieber', 'weeknd', 'ed sheeran', 'eminem',
+        'drake', 'alan walker', 'marshmello', 'dua lipa', 'post malone', 'billie eilish'
+    ];
+
+    if (haryanviKeys.some(k => fullText.includes(k))) {
+        category = 'haryanvi';
+    } else if (punjabiKeys.some(k => fullText.includes(k))) {
+        category = 'punjabi';
+    } else if (englishKeys.some(k => fullText.includes(k))) {
+        category = 'english';
+    }
+
+    // 2. USER KA MANUAL 1-TAP MOOD TAG (Sabse pehle check hoga)
+    const manualMood = customSongMoods[getSongMoodKey(song)];
+    if (manualMood) {
+        return { category, mood: manualMood, playlists: getSongPlaylists(songIdx) };
+    }
+
+    // 3. DEEP LYRICS + KEYWORD MOOD SCORING ('aura' | 'love' | 'sad' | 'party')
+    const moodLexicon = {
+        aura: [
+            'yaar', 'yaari', 'ohi yaar', 'beli', 'vairi', 'asla', 'gaddi', 'shonk', 'rutba',
+            'anakh', 'badmash', 'hooter', 'awara', 'mafia', 'system', 'dabbi', 'dunali',
+            'sardaar', 'king', 'boss', 'flex', 'aura', 'bhai', 'dosti', 'thar', 'fortuner',
+            'rolls', 'blender', 'gang', 'shikaar', 'raaj', 'sher', 'mucch', 'kundi', 'pind'
+        ],
+        love: [
+            'love', 'romantic', 'akhiyan', 'ishq', 'chann', 'sohniye', 'pyar', 'mahiya',
+            'rooh', 'supna', 'dil', 'jaan', 'mohabbat', 'sanam', 'nayan', 'sajna', 'heeriye',
+            'ranjha', 'dilbar', 'rabba', 'tera', 'meri', 'sohn', 'humsafar', 'chand', 'naina'
+        ],
+        sad: [
+            'sad', 'hanju', 'judai', 'dhokha', 'kalla', 'dard', 'tutt', 'yaad', 'bewafa',
+            'chaahunga', 'sataya', 'heartbreak', 'tanhai', 'rona', 'zakhm', 'khamoshi',
+            'alvida', 'arijit', 'b praak', 'jaani', 'alone', 'broken', 'hamdard', 'agar tum',
+            'chhod', 'roya', 'kismat', 'adhura'
+        ],
+        party: [
+            'party', 'dj', 'remix', 'club', 'dance', 'beat', 'nach', 'daru', 'peg', 'floor',
+            'yimmy', 'hookah', 'dil chori', 'patola', 'bom diggy', 'kala chashma', 'chull',
+            'bhangra', 'bass', 'thumka', 'patiala', 'disco', 'nacch'
+        ]
+    };
+
+    let bestMood = 'love';
+    let maxHits = 0;
+
+    Object.keys(moodLexicon).forEach(m => {
+        let hits = 0;
+        moodLexicon[m].forEach(word => {
+            if (metaText.includes(word)) hits += 3; // Title/Artist/Playlist match = high weight
+            else if (lyricsText && lyricsText.toLowerCase().includes(word)) hits += 2; // Lyrics match
+        });
+        if (hits > maxHits) {
+            maxHits = hits;
+            bestMood = m;
+        }
+    });
+
+    return { category, mood: bestMood, playlists: getSongPlaylists(songIdx) };
+}
+
+function getArtistTokens(artistStr) {
+    if (!artistStr) return [];
+    return artistStr
+        .toLowerCase()
+        .split(/,|&|feat\.|ft\.|\|/i)
+        .map(a => a.trim())
+        .filter(a => a.length > 1 && a !== 'unknown artist');
+}
+
+function getNextSmartShuffleIndex() {
+    if (!Array.isArray(playlist) || playlist.length <= 1) return 0;
+
+    smartShuffleHistory.add(currentIndex);
+    const currentSong = playlist[currentIndex] || {};
+    const currentMeta = detectSongCategoryAndMood(currentSong, currentIndex);
+    const currentArtists = getArtistTokens(currentSong.artist);
+
+    // Step 1: Same Language/Category filter (e.g. Punjabi -> Punjabi ONLY)
+    let sameCategoryPool = [];
+    for (let i = 0; i < playlist.length; i++) {
+        if (i === currentIndex) continue;
+        const candMeta = detectSongCategoryAndMood(playlist[i], i);
+        if (candMeta.category === currentMeta.category) {
+            sameCategoryPool.push({ index: i, meta: candMeta });
+        }
+    }
+
+    if (sameCategoryPool.length === 0) {
+        sameCategoryPool = playlist
+            .map((s, i) => ({ index: i, meta: detectSongCategoryAndMood(s, i) }))
+            .filter(item => item.index !== currentIndex);
+    }
+
+    // Step 2: Same Language + SAME MOOD (e.g. Punjabi + Love -> ONLY Punjabi + Love, NOT Aura/Sad)
+    let exactVibePool = sameCategoryPool.filter(item => item.meta.mood === currentMeta.mood);
+    let workingPool = exactVibePool.length > 0 ? exactVibePool : sameCategoryPool;
+
+    // Step 3: Unplayed songs filter
+    let unplayedPool = workingPool.filter(item => !smartShuffleHistory.has(item.index));
+    if (unplayedPool.length === 0) {
+        workingPool.forEach(item => smartShuffleHistory.delete(item.index));
+        unplayedPool = workingPool;
+    }
+
+    // Step 4: Same Artist / Same Playlist ko priority score do
+    const scored = unplayedPool.map(item => {
+        let score = 10;
+        const candArtists = getArtistTokens(playlist[item.index].artist);
+        if (currentArtists.some(a => candArtists.includes(a))) score += 40;
+        if (item.meta.playlists.some(p => currentMeta.playlists.includes(p))) score += 30;
+        return { index: item.index, score };
+    });
+
+    scored.sort((a, b) => b.score - a.score);
+    const topChoices = scored.slice(0, Math.min(5, scored.length));
+    const chosen = topChoices[Math.floor(Math.random() * topChoices.length)];
+
+    smartShuffleHistory.add(chosen.index);
+    return chosen.index;
+}
+
+// ================= 1-TAP MOOD TAG IN SONG (•••) MENU =================
+window.setSongCustomMood = function(songIdx, mood) {
+    const song = playlist[songIdx];
+    if (!song) return;
+    const key = getSongMoodKey(song);
+    customSongMoods[key] = mood;
+    localStorage.setItem('custom_song_moods', JSON.stringify(customSongMoods));
+
+    const labels = { love: '❤️ Love', sad: '💔 Sad', aura: '🔥 Aura', party: '🪩 Party' };
+    if (typeof showTempMessage === 'function') {
+        showTempMessage(` Mood tagged: ${labels[mood] || mood}`);
+    }
+    if (typeof closeSongMenu === 'function') closeSongMenu();
+};
+
+if (typeof window.openSongMenu === 'function' && !window.openSongMenu.moodWrapped) {
+    const origOpenSongMenu = window.openSongMenu;
+    window.openSongMenu = function(event, index) {
+        origOpenSongMenu(event, index);
+        setTimeout(() => {
+            const song = playlist[index];
+            if (!song) return;
+
+            // Open song menu container dhoondo
+            const menuEl = document.getElementById('song-options-menu')
+                || document.getElementById('song-context-menu')
+                || document.querySelector('.song-menu-popup, .context-menu, [id*="song-menu" i]');
+
+            if (!menuEl || menuEl.querySelector('#mood-tag-pill-bar')) return;
+
+            const currentMood = detectSongCategoryAndMood(song, index).mood;
+            const moods = [
+                { id: 'love', label: '❤️ Love' },
+                { id: 'sad', label: '💔 Sad' },
+                { id: 'aura', label: '🔥 Aura' },
+                { id: 'party', label: '🪩 Party' }
+            ];
+
+            const bar = document.createElement('div');
+            bar.id = 'mood-tag-pill-bar';
+            bar.style.cssText = `
+                padding: 10px 12px;
+                border-top: 0.5px solid rgba(255,255,255,0.14);
+                display: grid;
+                grid-template-columns: repeat(2, 1fr);
+                gap: 6px;
+            `;
+
+            bar.innerHTML = moods.map(m => {
+                const active = currentMood === m.id;
+                return `
+                    <div onclick="event.stopPropagation(); setSongCustomMood(${index}, '${m.id}')" style="
+                        padding: 6px 8px;
+                        border-radius: 10px;
+                        font-size: 12px;
+                        font-weight: ${active ? '700' : '500'};
+                        text-align: center;
+                        cursor: pointer;
+                        color: white;
+                        background: ${active ? 'rgba(29, 185, 84, 0.28)' : 'rgba(255, 255, 255, 0.08)'};
+                        border: 1px solid ${active ? '#1DB954' : 'rgba(255, 255, 255, 0.14)'};
+                    ">${m.label}</div>
+                `;
+            }).join('');
+
+            menuEl.appendChild(bar);
+        }, 30);
+    };
+    window.openSongMenu.moodWrapped = true;
+}
 
 
 
+window.nextSong = function() {
+    if (playerQueueMode === 'smart') {
+        if (playlist.length > 0) {
+            currentIndex = getNextSmartShuffleIndex();
+            loadSong(currentIndex);
+            if (audio) audio.play();
+            if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
+            return;
+        }
+    }
 
+    if (playerQueueMode === 'playlist') {
+        const plIndices = getActivePlaylistIndices();
+        if (plIndices.length > 0) {
+            playlistPlayedTracker.add(currentIndex);
+            const unplayedExists = plIndices.some(idx => !playlistPlayedTracker.has(idx));
 
+            if (!unplayedExists) {
+                playerQueueMode = 'straight';
+                localStorage.setItem('player_queue_mode', 'straight');
+                playlistPlayedTracker.clear();
+                updatePlayerModeButtonUI(findPlayerModeButton());
+                if (typeof showTempMessage === 'function') {
+                    showTempMessage(` Playlist finished • Switched to Straight`);
+                }
+            } else {
+                const pos = plIndices.indexOf(currentIndex);
+                let nextIdx = -1;
+                for (let step = 1; step <= plIndices.length; step++) {
+                    const candidate = plIndices[(pos + step) % plIndices.length];
+                    if (!playlistPlayedTracker.has(candidate)) {
+                        nextIdx = candidate;
+                        break;
+                    }
+                }
+                if (nextIdx !== -1) {
+                    currentIndex = nextIdx;
+                    playlistPlayedTracker.add(currentIndex);
+                    loadSong(currentIndex);
+                    if (audio) audio.play();
+                    if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
+                    return;
+                }
+            }
+        }
+    }
 
+    // Straight Mode
+    if (playlist.length > 0) {
+        currentIndex = (currentIndex + 1) % playlist.length;
+        loadSong(currentIndex);
+        if (audio) audio.play();
+        if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
+    }
+};
 
+window.prevSong = function() {
+    if (playerQueueMode === 'playlist') {
+        const plIndices = getActivePlaylistIndices();
+        if (plIndices.length > 0) {
+            const pos = plIndices.indexOf(currentIndex);
+            const prevPos = (pos <= 0) ? plIndices.length - 1 : pos - 1;
+            currentIndex = plIndices[prevPos];
+            playlistPlayedTracker.add(currentIndex);
+            loadSong(currentIndex);
+            if (audio) audio.play();
+            if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
+            return;
+        }
+    }
+    if (playlist.length > 0) {
+        currentIndex = (currentIndex - 1 + playlist.length) % playlist.length;
+        loadSong(currentIndex);
+        if (audio) audio.play();
+        if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
+    }
+};
 
+function findPlayerModeButton() {
+    const prevEl = document.querySelector('[onclick*="prevSong"], .fa-step-backward, .fa-backward-step');
+    if (prevEl) {
+        const prevBtn = prevEl.closest('button, div[onclick]') || prevEl;
+        const leftBtn = prevBtn ? prevBtn.previousElementSibling : null;
+        if (leftBtn && !leftBtn.closest('#library-screen')) {
+            return leftBtn;
+        }
+    }
+    const byId = document.getElementById('shuffle-btn') || document.getElementById('mode-btn');
+    if (byId && !byId.closest('#library-screen')) return byId;
+    return null;
+}
+
+function updatePlayerModeButtonUI(btn) {
+    if (!btn) return;
+    const icon = btn.tagName === 'I' ? btn : btn.querySelector('i');
+    if (playerQueueMode === 'smart') {
+        btn.style.color = '#1DB954';
+        if (icon) {
+            icon.className = 'fas fa-random';
+            icon.style.color = '#1DB954';
+        }
+    } else if (playerQueueMode === 'playlist') {
+        btn.style.color = '#ff3b30';
+        if (icon) {
+            icon.className = 'fas fa-list-ul';
+            icon.style.color = '#ff3b30';
+        }
+    } else {
+        btn.style.color = '#ffffff';
+        if (icon) {
+            icon.className = 'fas fa-long-arrow-alt-right';
+            icon.style.color = '#ffffff';
+        }
+    }
+}
+
+function setPlayerQueueMode(mode) {
+    playerQueueMode = mode;
+    localStorage.setItem('player_queue_mode', mode);
+    closePlayerModePopup();
+
+    const btn = findPlayerModeButton();
+    updatePlayerModeButtonUI(btn);
+
+    if (mode === 'smart') {
+        smartShuffleHistory.clear();
+        if (typeof currentIndex === 'number') smartShuffleHistory.add(currentIndex);
+        if (typeof showTempMessage === 'function') showTempMessage(` Smart Shuffle: Same Category Mode`);
+    } else if (mode === 'playlist') {
+        resetPlaylistCycle(true);
+        const plIndices = getActivePlaylistIndices();
+        if (plIndices.length > 0 && activeLockedPlaylist) {
+            if (typeof showTempMessage === 'function') showTempMessage(` Playlist: ${activeLockedPlaylist} (${plIndices.length} songs)`);
+        } else {
+            if (typeof showTempMessage === 'function') showTempMessage(` Song not in any playlist`);
+        }
+    } else {
+        playlistPlayedTracker.clear();
+        if (typeof showTempMessage === 'function') showTempMessage(` Straight Mode`);
+    }
+}
+
+function closePlayerModePopup() {
+    const popup = document.getElementById('player-mode-liquid-popup');
+    if (popup) {
+        popup.style.opacity = '0';
+        popup.style.transform = 'scale(0.75) translateY(8px)';
+        setTimeout(() => popup.remove(), 200);
+    }
+}
+
+function openPlayerModePopup(btn) {
+    const existing = document.getElementById('player-mode-liquid-popup');
+    if (existing) {
+        closePlayerModePopup();
+        return;
+    }
+
+    const rect = btn.getBoundingClientRect();
+    const popup = document.createElement('div');
+    popup.id = 'player-mode-liquid-popup';
+    popup.onclick = (e) => e.stopPropagation();
+
+    const bottomPos = rect.top > 120 ? (window.innerHeight - rect.top + 14) : 160;
+    const leftPos = rect.left > 0 ? Math.max(16, rect.left - 4) : 24;
+
+    popup.style.cssText = `
+        position: fixed;
+        bottom: ${bottomPos}px;
+        left: ${leftPos}px;
+        width: 205px;
+        background: linear-gradient(145deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.04) 100%);
+        backdrop-filter: blur(22px) saturate(185%);
+        -webkit-backdrop-filter: blur(22px) saturate(185%);
+        border: 1px solid rgba(255,255,255,0.28);
+        border-bottom-color: rgba(255,255,255,0.1);
+        border-right-color: rgba(255,255,255,0.1);
+        border-radius: 22px;
+        box-shadow: 0 20px 45px rgba(0,0,0,0.65), inset 0 1px 1px rgba(255,255,255,0.35);
+        z-index: 2147483647;
+        overflow: hidden;
+        transform-origin: bottom left;
+        opacity: 0;
+        transform: scale(0.75) translateY(8px);
+        transition: transform 0.34s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.22s ease;
+    `;
+
+    const isStraight = playerQueueMode === 'straight';
+    const isPlaylist = playerQueueMode === 'playlist';
+    const isSmart = playerQueueMode === 'smart';
+
+    popup.innerHTML = `
+        <div id="mode-opt-straight" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isStraight ? '700' : '500'}; cursor: pointer; border-bottom: 0.5px solid rgba(255,255,255,0.16);">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <i class="fas fa-long-arrow-alt-right" style="width: 16px; color: rgba(255,255,255,0.9);"></i>
+                <span>Straight</span>
+            </div>
+            ${isStraight ? '<i class="fas fa-check" style="color: #ff3b30; font-size: 14px;"></i>' : ''}
+        </div>
+        <div id="mode-opt-playlist" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isPlaylist ? '700' : '500'}; cursor: pointer; border-bottom: 0.5px solid rgba(255,255,255,0.16);">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <i class="fas fa-list-ul" style="width: 16px; color: rgba(255,255,255,0.9);"></i>
+                <span>Playlist</span>
+            </div>
+            ${isPlaylist ? '<i class="fas fa-check" style="color: #ff3b30; font-size: 14px;"></i>' : ''}
+        </div>
+        <div id="mode-opt-smart" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isSmart ? '700' : '500'}; cursor: pointer;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <i class="fas fa-random" style="width: 16px; color: #1DB954;"></i>
+                <span>Smart Shuffle</span>
+            </div>
+            ${isSmart ? '<i class="fas fa-check" style="color: #1DB954; font-size: 14px;"></i>' : ''}
+        </div>
+    `;
+
+    document.body.appendChild(popup);
+
+    requestAnimationFrame(() => {
+        popup.style.opacity = '1';
+        popup.style.transform = 'scale(1) translateY(0)';
+    });
+
+    document.getElementById('mode-opt-straight').onclick = () => setPlayerQueueMode('straight');
+    document.getElementById('mode-opt-playlist').onclick = () => setPlayerQueueMode('playlist');
+    document.getElementById('mode-opt-smart').onclick = () => setPlayerQueueMode('smart');
+}
+
+document.addEventListener('click', (e) => {
+    const modeBtn = findPlayerModeButton();
+    if (modeBtn && (e.target === modeBtn || modeBtn.contains(e.target))) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        openPlayerModePopup(modeBtn);
+        return;
+    }
+
+    const popup = document.getElementById('player-mode-liquid-popup');
+    if (popup && !popup.contains(e.target)) {
+        closePlayerModePopup();
+    }
+}, true);
+
+setInterval(() => {
+    const btn = findPlayerModeButton();
+    if (btn && !btn.closest('#library-screen') && !btn.dataset.modeStyled) {
+        btn.dataset.modeStyled = 'true';
+        btn.removeAttribute('onclick');
+        updatePlayerModeButtonUI(btn);
+    }
+}, 500);
