@@ -4,6 +4,7 @@
  <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 
+
     <title>Apple Music</title>
     
     <link rel="manifest" href="manifest.json">
@@ -96,10 +97,11 @@
     </div>
 
     <div class="song-info-area">
-        <div class="meta">
-            <h2 id="player-title"> Music</h2>
-            <p id="player-artist">Ready to play</p>
-        </div>
+          <div class="meta" style="flex: 1; min-width: 0; overflow: hidden; padding-right: 12px;">
+        <h2 id="player-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"> Music</h2>
+        <p id="player-artist" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Ready to play</p>
+    </div>
+
             
     <div class="plus-action-wrapper" style="position: relative; z-index: 10000;">
         <i class="fas fa-plus-circle plus-btn" 
@@ -190,8 +192,8 @@
     <audio id="main-audio" preload="metadata"></audio>
 </div>
 
-<div id="action-modal" class="overlay" style="display:none;">
-    <div class="modal-content">
+<div id="action-modal" class="overlay" onclick="if(event.target === this) saveAndCloseModal();" style="display:none; z-index: 90000 !important; pointer-events: auto !important;">
+    <div class="modal-content" onclick="event.stopPropagation();" style="position: relative; z-index: 90001 !important; pointer-events: auto !important;">
         <div class="modal-header">
             <h3 id="modal-song-name">Song Name</h3>
             <p id="modal-song-artist">Artist Name</p>
@@ -220,8 +222,8 @@
     </div>
 </div>
 
-<div id="playlist-name-modal" class="overlay" style="display:none; z-index: 20005;">
-    <div class="modal-content small">
+<div id="playlist-name-modal" class="overlay" onclick="if(event.target === this) closePlaylistPrompt();" style="display:none; z-index: 95000 !important; pointer-events: auto !important;">
+    <div class="modal-content small" onclick="event.stopPropagation();" style="position: relative; z-index: 95001 !important; pointer-events: auto !important;">
         <h3>New Playlist</h3>
         <input type="text" id="new-playlist-input" placeholder="Playlist Name...">
         <div class="modal-footer">
@@ -230,6 +232,7 @@
         </div>
     </div>
 </div>
+
 
 <div id="song-options-menu" class="song-context-menu">
     <div class="menu-item" onclick="openPlaylistSheet()">
@@ -365,4 +368,3 @@
     </script>
 </body>
 </html>
-
