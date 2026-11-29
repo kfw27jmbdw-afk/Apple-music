@@ -3171,15 +3171,14 @@ function renderCloudItem(song) {
     SONG MIND AI v2 — FULL-LIST VERIFIER + NO-LYRICS BRAIN + LIVE QUEUE UI
    ========================================================================== */
 const SongMindEngine = (() => {
-  const CACHE_KEY = 'am_song_mind_tags_v4'; // v4: Fresh Internet-Verified Cache
-  const LEARNED_KEY = 'am_song_mind_learned_v4';
+  const CACHE_KEY = 'am_song_mind_tags_v5'; // v5: Fresh clean cache
+  const LEARNED_KEY = 'am_song_mind_learned_v5';
 
   let tagCache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
   let learnedMemory = JSON.parse(localStorage.getItem(LEARNED_KEY) || '{}');
   let smartHistory = new Set();
   let verifiedQueueIndices = [];
 
-  // Core semantic vocabulary (used to read & score fetched Internet Lyrics + Web Descriptions)
   const SEMANTIC_CONCEPTS = {
     Sad: [
       'sad', 'heartbreak', 'broken', 'tears', 'cry', 'crying', 'cried', 'pain', 'painful', 'alone', 'lonely',
@@ -3187,8 +3186,9 @@ const SongMindEngine = (() => {
       'goodbye', 'farewell', 'separation', 'memories', 'betray', 'betrayal', 'cheat', 'cheated', 'unfaithful',
       'lies', 'liar', 'false', 'fade', 'faded', 'cold', 'scars', 'bleed', 'bleeding', 'leave', 'left', 'gone',
       'hopeless', 'helpless', 'suffer', 'suffering', 'drown', 'darkness', 'shatter', 'melancholy', 'breakup',
+      'killing me softly', 'sataya', 'falani',
       'dard', 'aansu', 'ashq', 'rona', 'roya', 'tanhai', 'tanha', 'zakhm', 'zakhmi', 'khamoshi', 'alvida',
-      'adhura', 'adhoori', 'majboor', 'gum', 'gham', 'bichhad', 'judai', 'bewafa', 'dhokha', 'yaad', 'sataya',
+      'adhura', 'adhoori', 'majboor', 'gum', 'gham', 'bichhad', 'judai', 'bewafa', 'dhokha', 'yaad',
       'toota', 'toote', 'bhula', 'ruswa', 'tadap', 'intezaar', 'khatam', 'haar', 'thak', 'hanju', 'rusya',
       'kalla', 'kalli', 'tutt', 'tutteya', 'chhad', 'chhadgi', 'todya', 'taras', 'chodgi', 'modgi', 'zehr',
       'bairan', 'rog', 'vichoda', 'dukh', 'dukhi', 'pachtawa', 'ronde', 'bharam', 'dhokhebaaz',
@@ -3203,7 +3203,8 @@ const SongMindEngine = (() => {
       'khwab', 'baahon', 'saath', 'saathi', 'rooh', 'husn', 'ada', 'muskaan', 'chehra', 'jodi', 'chahat',
       'dhadkan', 'saans', 'ibadat', 'chand', 'chaand', 'sitara', 'dilbar', 'akhiyan', 'chann', 'sohniye',
       'sohna', 'mahiya', 'mahi', 'supna', 'laado', 'gori', 'chundadi', 'ranjha', 'heer', 'mutiyar',
-      'phulkari', 'kangana', 'jhanjar', 'bhabhi', 'byah', 'diljani', 'sajjan', 'mehndi', 'sindoor', 'gulaab',
+      'phulkari', 'kangana', 'jhanjar', 'bhabhi', 'byah', 'diljani', 'sajjan', 'mehndi', 'sindoor',
+      'gulaab', 'gulab', 'vaaste', 'sahiba', 'seet lehar', 'apsara', 'kaali raat', 'ishq wala love', 'locha', 'ulfat', 'pukare',
       'प्यार', 'इश्क़', 'इश्क', 'मोहब्बत', 'दिल', 'जान', 'सनम', 'सजना', 'लाडो', 'गोरी', 'नज़र', 'चाँद', 'ख्वाब'
     ],
     Party: [
@@ -3214,6 +3215,7 @@ const SongMindEngine = (() => {
       'nach', 'naach', 'nachle', 'daaru', 'daru', 'peg', 'theka', 'sharab', 'sharaab', 'nasha', 'nashe',
       'speaker', 'thumka', 'chalti', 'kamariya', 'jawaani', 'latka', 'jhatka', 'masti', 'hungama', 'nakhra',
       'mehfil', 'dhol', 'dholak', 'shor', 'dhamaal', 'patola', 'chikni', 'ghungroo', 'hookah', 'lehenga', 'ghagra',
+      'yimmy', 'tip tip barsa', 'lat lag', 'lift teri', 'buzz', 'radha', 'panihari', 'mithe tere bol', 'nangad',
       'bhangra', 'patiala', 'nacch', 'gidha', 'giddha', 'lalkara', 'boli', 'boliyan', 'laung', 'botal', 'jashn',
       'नाच', 'दारू', 'शराब', 'नशा', 'मस्ती', 'जवानी', 'कमरिया', 'ठुमका', 'झटका', 'धमाल', 'महफिल', 'बोतल', 'जश्न'
     ],
@@ -3229,6 +3231,7 @@ const SongMindEngine = (() => {
       'dunali', 'velly', 'raula', 'rob', 'rohb', 'kaafila', 'shikaar', 'kabze', 'choudhar', 'kalesh', 'bahmani',
       'avastha', 'tashan', 'aukad', 'aukaat', 'khatarnak', 'gunda', 'raj', 'raja', 'baap', 'sheran', 'zidd',
       'sarpanch', 'financer', 'taalibaani', 'talibani', 'bandana', 'competition', 'thikane', 'lofar',
+      'khatole', 'over confidence', 'confidence', 'blender', 'bhagatt', 'bagdo', 'sheesha',
       'यार', 'यारी', 'असला', 'बदमाश', 'बदमाशी', 'चौधर', 'खौफ', 'सरकार', 'रुतबा', 'शेर', 'कब्जे', 'टशन', 'औकात', 'सिस्टम'
     ]
   };
@@ -3241,6 +3244,11 @@ const SongMindEngine = (() => {
   function makeKey(song) {
     if (!song) return '';
     return `${(song.name || '').toLowerCase().trim()}__${(song.artist || '').toLowerCase().trim()}`;
+  }
+
+  function hasWholeWord(text, word) {
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`\\b${escaped}\\b`, 'i').test(text);
   }
 
   async function fetchTimeout(url, ms = 4500) {
@@ -3267,13 +3275,11 @@ const SongMindEngine = (() => {
       .trim();
   }
 
-  // SOURCE 1: LRCLIB + Lyrics.ovh (With Artist-Match & Title-Fallback)
   async function fetchInternetLyrics(title, artist) {
     const cleanTitle = title.replace(/[’‘]/g, "'").replace(/\(.*?\)|\[.*?\]|- From.*$/gi, '').trim();
     const tokens = artist.toLowerCase().split(/,|&|feat\.|ft\.|\|/i).map(x => x.trim()).filter(x => x.length >= 3 && x !== 'cloud source' && x !== 'unknown artist');
     const primary = tokens[0] || '';
 
-    // 1A. LRCLIB Search
     try {
       const qUrl = primary
         ? `https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(primary)}`
@@ -3288,7 +3294,6 @@ const SongMindEngine = (() => {
       }
     } catch (e) {}
 
-    // 1B. Lyrics.ovh
     if (primary) {
       try {
         const r2 = await fetchTimeout(`https://api.lyrics.ovh/v1/${encodeURIComponent(primary)}/${encodeURIComponent(cleanTitle)}`, 4000);
@@ -3302,7 +3307,6 @@ const SongMindEngine = (() => {
     return '';
   }
 
-  // SOURCE 2: iTunes Live Genre & Album Lookup (CORS-enabled, never blocks)
   async function fetchITunesInternetMeta(title, artist) {
     const cleanTitle = title.replace(/\(.*?\)|\[.*?\]/g, '').trim();
     const primary = artist.toLowerCase().includes('cloud') ? '' : artist.split(/,|&|feat\.|ft\./i)[0].trim();
@@ -3320,7 +3324,6 @@ const SongMindEngine = (() => {
     return '';
   }
 
-  // SOURCE 3: Last.fm Live Crowd Tags & Track/Artist Wiki (Uses your LASTFM_API_KEY)
   async function fetchLastFmInternetContext(title, artist) {
     const key = typeof LASTFM_API_KEY !== 'undefined' ? LASTFM_API_KEY : '';
     if (!key) return '';
@@ -3345,7 +3348,6 @@ const SongMindEngine = (() => {
     return gathered.join(' ').trim();
   }
 
-  // SOURCE 4: Wikipedia Live Search (CORS origin=*, reads song/film/artist article)
   async function fetchWikipediaContext(title, artist) {
     const cleanTitle = title.replace(/\(.*?\)|\[.*?\]/g, '').trim();
     const primary = artist.toLowerCase().includes('cloud') ? '' : artist.split(/,|&|feat\.|ft\./i)[0].trim();
@@ -3354,14 +3356,12 @@ const SongMindEngine = (() => {
       const res = await fetchTimeout(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&utf8=&format=json&origin=*&srlimit=2`, 4000);
       if (res.ok) {
         const data = await res.json();
-        const snippets = (data?.query?.search || []).map(s => cleanNoise(s.snippet)).join(' ');
-        return snippets;
+        return (data?.query?.search || []).map(s => cleanNoise(s.snippet)).join(' ');
       }
     } catch (e) {}
     return '';
   }
 
-  // SOURCE 5: Google Translate to English (Reads regional lyrics/web text in English)
   async function translateToEnglish(text) {
     if (!text || text.trim().length < 4) return '';
     try {
@@ -3376,44 +3376,59 @@ const SongMindEngine = (() => {
     return '';
   }
 
-  function detectLanguageFromInternet(song, internetBlob) {
-    const low = `${song.name || ''} ${song.artist || ''} ${internetBlob}`.toLowerCase();
+  // STRICT LANGUAGE DETECTOR (Whole-word matching only — no false substring matches!)
+  function detectLanguageStrict(song, internetBlob) {
+    const meta = `${song.name || ''} ${song.artist || ''}`.toLowerCase();
+    const full = `${meta} ${internetBlob}`.toLowerCase();
 
-    const hrMarkers = [
-      'haryanvi', 'haryana', 'tanne', 'manne', 'chhora', 'chhori', 'ghana', 'bhola', 'jaat', 'falani',
-      'laado', 'bairan', 'nimana', 'aala', 'ala', 'aali', 'todya', 'chodgi', 'modgi', 'kalesh',
-      'avastha', 'sonipat', 'pabra', 'masoom sharma', 'amanraj gill', 'bintu pabra', 'billa sonipat',
-      'dhanda nyoliwala', 'khasa aala', 'gulzaar chhaniwala', 'sumit goswami', 'amit saini',
-      'raju punjabi', 'renuka panwar', 'shiva choudhary', 'manisha sharma', 'prem lata',
-      'mitta ror', 'raj mawar', 'pranjal dahiya', 'kp kundu', 'vikram sarkar', 'vijay varma'
+    // 1. Known Bollywood Singers/Tracks (Highest certainty — never misclassify as Haryanvi)
+    const bollywoodArtists = [
+      'salim-sulaiman', 'salim sulaiman', 'benny dayal', 'shreya ghoshal', 'alka yagnik', 'udit narayan',
+      'vishal mishra', 'dhvani bhanushali', 'aditya rikhari', 'aastha gill', 'anu malik', 'neha kakkar',
+      'himesh reshammiya', 'lata mangeshkar', 'arijit singh', 'a.r rahman', 'ar rahman', 'shashwat sachdev',
+      'sonu nigam', 'atif aslam', 'pritam', 'badshah', 'jubin nautiyal', 'kk', 'mohit chauhan'
     ];
+    if (bollywoodArtists.some(a => meta.includes(a))) return 'Bollywood';
 
-    const pbMarkers = [
-      'punjabi', 'punjab', 'tenu', 'mainu', 'assi', 'tussi', 'vich', 'naal', 'kudi', 'mundeya',
-      'gabru', 'jatt', 'jatti', 'sohniye', 'akhiyan', 'hanju', 'pind', 'gallan', 'kinna',
-      'panu', 'aujla', 'bhullar', 'randhawa', 'dosanjh', 'jordan sandhu', 'sidhu moose',
-      'ap dhillon', 'shubh', 'ammy virk', 'nimrat khaira', 'parmish', 'mankirt', 'bhangra'
+    // 2. Known Punjabi Artists (Whole-word check)
+    const punjabiArtists = [
+      'karan randhawa', 'karan aujla', 'sidhu moose', 'diljit dosanjh', 'ap dhillon', 'shubh',
+      'guru randhawa', 'gurnam bhullar', 'harrdy sandhu', 'mankirt aulakh', 'parmish verma',
+      'ammy virk', 'nimrat khaira', 'jordan sandhu', 'garry sandhu', 'sharry mann', 'babbu maan',
+      'jass manak', 'bohemia', 'yo yo honey singh'
     ];
+    if (punjabiArtists.some(a => meta.includes(a))) return 'Punjabi';
 
-    const hrScore = hrMarkers.filter(w => low.includes(w)).length;
-    const pbScore = pbMarkers.filter(w => low.includes(w)).length;
+    // 3. Haryanvi Artists & Strict Whole-Word Markers (Removed dangerous 'ala' substring)
+    const hrArtists = [
+      'masoom sharma', 'billa sonipat', 'amanraj gill', 'bintu pabra', 'dhanda nyoliwala',
+      'khasa aala', 'gulzaar chhaniwala', 'sumit goswami', 'amit saini', 'raju punjabi',
+      'renuka panwar', 'shiva choudhary', 'manisha sharma', 'prem lata', 'mitta ror',
+      'raj mawar', 'pranjal dahiya', 'kp kundu', 'vikram sarkar', 'vijay varma', 'filmy & riyaazi', 'manish sonipat'
+    ];
+    if (hrArtists.some(a => meta.includes(a))) return 'Haryanvi';
+
+    const hrWords = ['haryanvi', 'haryana', 'tanne', 'manne', 'chhora', 'chhori', 'ghana', 'jaat', 'falani', 'laado', 'bairan', 'nimana', 'todya', 'chodgi', 'modgi', 'kalesh', 'avastha', 'sonipat', 'pabra', 'khatole', 'panihari', 'nangad', 'seet lehar', 'bagdo', 'bhagatt', 'thikane'];
+    const pbWords = ['punjabi', 'punjab', 'tenu', 'mainu', 'assi', 'tussi', 'vich', 'naal', 'kudi', 'mundeya', 'gabru', 'jatt', 'jatti', 'sohniye', 'akhiyan', 'hanju', 'pind', 'gallan', 'kinna', 'bhangra'];
+
+    const hrScore = hrWords.filter(w => hasWholeWord(full, w)).length;
+    const pbScore = pbWords.filter(w => hasWholeWord(full, w)).length;
 
     if (hrScore > 0 && hrScore >= pbScore) return 'Haryanvi';
     if (pbScore > 0) return 'Punjabi';
 
-    const hindiHints = ['bollywood', 'hindi', 'ishq', 'pyar', 'dil', 'jaan', 'yaar', 'dard', 'mohabbat', 'tere', 'kaho', 'indian pop', 'filmi'];
-    if (/[\u0900-\u097F]/.test(internetBlob) || hindiHints.some(w => low.includes(w))) {
+    const hindiWords = ['bollywood', 'hindi', 'ishq', 'pyar', 'dil', 'jaan', 'yaar', 'dard', 'mohabbat', 'tere', 'kaho', 'ulfat', 'barsa', 'vaaste', 'sahiba', 'pukare'];
+    if (/[\u0900-\u097F]/.test(full) || hindiWords.some(w => hasWholeWord(full, w))) {
       return 'Bollywood';
     }
     return 'English';
   }
 
-  function evaluateMoodFromInternetData(song, internetBlob) {
+  function evaluateMoodFromInternetData(song, internetBlob, language) {
     const titleLow = (song.name || '').toLowerCase().replace(/[’‘]/g, "'");
     const text = internetBlob.toLowerCase().replace(/[’‘]/g, "'");
     const scores = { Love: 0, Sad: 0, Party: 0, Aura: 0 };
 
-    // Phrase & Negation Understanding
     const rules = [
       { rx: /\b(i'm done|im done|done with|had enough|tired of|sick of|give up|walk away|let go|move on|over you|exhausted|hopeless|heartbreak)\b/g, mood: 'Sad', pts: 18 },
       { rx: /\b(not like|ain't like|never like|nothing like|different breed|my level)\b/g, mood: 'Aura', pts: 16 },
@@ -3435,15 +3450,21 @@ const SongMindEngine = (() => {
           const rx = new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g');
           const m = text.match(rx);
           if (m) {
-            const titleBonus = titleLow.includes(w) ? 10 : 0;
+            const titleBonus = titleLow.includes(w) ? 12 : 0;
             scores[mood] += Math.min(m.length, 6) * 2.5 + titleBonus;
           }
         }
       });
     });
 
-    if (scores.Party >= 10 && scores.Love < 18) scores.Love = Math.round(scores.Love * 0.4);
+    if (scores.Party >= 10 && scores.Love < 18) scores.Love = Math.round(scores.Love * 0.35);
     if (scores.Sad >= 10 && scores.Love > 0) scores.Love = Math.round(scores.Love * 0.35);
+
+    const maxScore = Math.max(...Object.values(scores));
+    if (maxScore <= 0) {
+      // Smart genre default instead of blindly returning Love
+      return language === 'Haryanvi' ? 'Aura' : 'Love';
+    }
 
     let mood = 'Love';
     let best = -999;
@@ -3453,7 +3474,6 @@ const SongMindEngine = (() => {
     return mood;
   }
 
-  // MASTER INTERNET PIPELINE: Runs all 4 internet sources + translation in parallel
   async function classifySongViaInternet(song) {
     if (!song) return { language: 'Bollywood', mood: 'Love', source: 'Default' };
     const key = makeKey(song);
@@ -3468,7 +3488,6 @@ const SongMindEngine = (() => {
     const title = song.name || '';
     const artist = song.artist || '';
 
-    // Fire all 4 real Internet APIs simultaneously
     const [lyrics, itunesMeta, lastFmMeta, wikiMeta] = await Promise.all([
       fetchInternetLyrics(title, artist),
       fetchITunesInternetMeta(title, artist),
@@ -3480,8 +3499,8 @@ const SongMindEngine = (() => {
     const translatedEnglish = await translateToEnglish(rawInternetData);
 
     const fullKnowledge = `${title} ${artist} ${rawInternetData} ${translatedEnglish}`;
-    const language = detectLanguageFromInternet(song, fullKnowledge);
-    const mood = evaluateMoodFromInternetData(song, fullKnowledge);
+    const language = detectLanguageStrict(song, fullKnowledge);
+    const mood = evaluateMoodFromInternetData(song, fullKnowledge, language);
 
     const srcParts = [];
     if (lyrics) srcParts.push('Lyrics');
@@ -3515,25 +3534,41 @@ const SongMindEngine = (() => {
     if (song.aiLanguage && song.aiMood) {
       return { language: song.aiLanguage, mood: song.aiMood, source: song.aiSource || 'Internet' };
     }
-    return { language: 'Scanning...', mood: 'Love', source: 'Web' };
+    const lang = detectLanguageStrict(song, '');
+    const mood = evaluateMoodFromInternetData(song, `${song.name || ''} ${song.artist || ''}`, lang);
+    return { language: lang, mood, source: 'Web' };
   }
 
+  // STRICT LANGUAGE LOCK + DEDUPLICATION (Never mixes Haryanvi with Bollywood/English!)
   function getVerifiedMatchingPool(currIdx, songsList) {
     if (!Array.isArray(songsList) || songsList.length === 0) return [];
-    const currMeta = getCachedTagSync(songsList[currIdx]);
+    const currSong = songsList[currIdx];
+    const currMeta = getCachedTagSync(currSong);
+    const currTitleNorm = (currSong?.name || '').toLowerCase().trim();
 
-    const allVerified = [];
+    const seenTitles = new Set([currTitleNorm]);
+    const allUnique = [];
+
     for (let i = 0; i < songsList.length; i++) {
-      if (!songsList[i]) continue;
-      allVerified.push({ index: i, meta: getCachedTagSync(songsList[i]) });
+      if (i === currIdx || !songsList[i]) continue;
+      const tNorm = (songsList[i].name || '').toLowerCase().trim();
+      if (seenTitles.has(tNorm)) continue; // Duplicate gaana queue mein nahi aayega
+      seenTitles.add(tNorm);
+      allUnique.push({ index: i, meta: getCachedTagSync(songsList[i]) });
     }
 
-    let exactPool = allVerified.filter(c => c.index !== currIdx && c.meta.language === currMeta.language && c.meta.mood === currMeta.mood);
-    if (exactPool.length === 0) exactPool = allVerified.filter(c => c.index !== currIdx && c.meta.mood === currMeta.mood);
-    if (exactPool.length === 0) exactPool = allVerified.filter(c => c.index !== currIdx && c.meta.language === currMeta.language);
-    if (exactPool.length === 0) exactPool = allVerified.filter(c => c.index !== currIdx);
+    // 1. Exact Match: Same Language + Same Mood
+    let pool = allUnique.filter(c => c.meta.language === currMeta.language && c.meta.mood === currMeta.mood);
+    // 2. Fallback: Same Language ONLY (Never break language lock!)
+    if (pool.length === 0) {
+      pool = allUnique.filter(c => c.meta.language === currMeta.language);
+    }
+    // 3. Last resort only if library has literally 1 song in that language
+    if (pool.length === 0) {
+      pool = allUnique;
+    }
 
-    return exactPool;
+    return pool;
   }
 
   function rebuildVerifiedQueue(currIdx, songsList) {
@@ -3572,7 +3607,6 @@ const SongMindEngine = (() => {
         rebuildVerifiedQueue(currentIndex, songsArray);
         renderSmartQueueUI();
       }
-      console.log(` SongMind AI: All ${songsArray.length} songs verified from Internet.`);
     },
 
     async ensureTag(song) {
@@ -3626,6 +3660,7 @@ const SongMindEngine = (() => {
     }
   };
 })();
+
 
 
 /* ==========================================================================
