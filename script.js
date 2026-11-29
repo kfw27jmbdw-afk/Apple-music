@@ -245,6 +245,7 @@ async function startCloudSync() {
                 }
 
         savePlaylistToDisk();
+        SongMindEngine.tagLibrary(playlist);
         console.log("✅ Cloud Sync Complete! All songs are now in your Playlist.");
         
         // 5. UI Refresh: Taaki "All Songs" list mein gaane turant dikh jayein
@@ -880,6 +881,7 @@ async function loadSong(index) {
     currentIndex = index;
     const s = playlist[index];
     if(!s || !audio) return;
+SongMindEngine.ensureTag(s);
 
     // --- FAST SWITCH: Purana audio turant khatam ---
     audio.pause();
@@ -2432,6 +2434,7 @@ window.addEventListener('load', async () => {
 
     // 4. FINAL RENDERING
     await renderPlaylist();       
+    SongMindEngine.tagLibrary(playlist);
     renderHomeScreen();           
     renderLibraryContent('all');  
 
@@ -3164,12 +3167,350 @@ function renderCloudItem(song) {
 }
 /* ============================================================ */
 
+/* ==========================================================================
+    SONG MIND AI — AUTONOMOUS HYBRID BRAIN (270+ WORDS + WEB AUTO-LEARNER)
+   ========================================================================== */
+const SongMindEngine = (() => {
+  const CACHE_KEY = 'am_song_mind_tags_v1';
+  const LEARNED_KEY = 'am_song_mind_learned_v1';
 
-/* =================  PLAYER MODE POPUP (STRAIGHT / PLAYLIST / SMART SHUFFLE) ================= */
-let playerQueueMode = localStorage.getItem('player_queue_mode') || 'straight'; // 'straight' | 'playlist' | 'smart'
+  let tagCache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
+  let learnedMemory = JSON.parse(localStorage.getItem(LEARNED_KEY) || '{}');
+  let smartHistory = new Set();
+
+  const PRE_TRAINED = {
+    Sad: [
+      'sad', 'heartbreak', 'broken', 'tears', 'cry', 'crying', 'cried', 'pain', 'painful', 'alone', 'lonely',
+      'loneliness', 'miss', 'missing', 'missed', 'hurt', 'hurting', 'grief', 'sorrow', 'regret', 'empty',
+      'goodbye', 'farewell', 'separation', 'memories', 'betray', 'betrayal', 'cheat', 'cheated', 'unfaithful',
+      'lies', 'liar', 'false', 'fade', 'faded', 'cold', 'scars', 'bleed', 'bleeding', 'leave', 'left', 'gone',
+      'dard', 'aansu', 'ashq', 'rona', 'roya', 'tanhai', 'tanha', 'zakhm', 'zakhmi', 'khamoshi', 'alvida',
+      'adhura', 'adhoori', 'majboor', 'gum', 'gham', 'bichhad', 'judai', 'bewafa', 'dhokha', 'yaad', 'sataya',
+      'chaahunga', 'toota', 'toote', 'bhula', 'ruswa', 'tadap', 'intezaar', 'khatam', 'haar', 'thak',
+      'hanju', 'rusya', 'ghata', 'kalla', 'kalli', 'tutt', 'tutteya', 'chhad', 'chhadgi', 'todya', 'taras',
+      'chodgi', 'modgi', 'nishani', 'jhunti', 'kasam', 'zehr', 'zeher', 'pile', 'falani', 'bairan', 'marjani',
+      'rog', 'vichoda', 'dukh', 'dukhi', 'pachtawa', 'ronde', 'bharam', 'dhokhebaaz',
+      'दर्द', 'आंसू', 'तन्हाई', 'जुदाई', 'बेवफा', 'धोखा', 'याद', 'रोया', 'अधूरा', 'बैरन', 'गम', 'तोड्या', 'फलाणी', 'जहर', 'थक', 'खत्म'
+    ],
+    Love: [
+      'love', 'loving', 'loved', 'romantic', 'romance', 'darling', 'sweetheart', 'soulmate', 'forever',
+      'adore', 'kiss', 'kissing', 'hug', 'hugged', 'beautiful', 'gorgeous', 'angel', 'crush', 'affection',
+      'marry', 'married', 'wedding', 'bride', 'groom', 'hold', 'together', 'belong', 'destiny', 'heaven',
+      'ishq', 'pyar', 'pyaar', 'mohabbat', 'dil', 'jaan', 'jaanu', 'sanam', 'saiyaan', 'naina', 'nazar',
+      'sajna', 'sajni', 'humsafar', 'mahboob', 'mehbooba', 'ashiq', 'aashiqui', 'deewana', 'deewani',
+      'khwab', 'baahon', 'saath', 'saathi', 'rooh', 'husn', 'ada', 'muskaan', 'chehra', 'jodi', 'chahat',
+      'dhadkan', 'saans', 'ibadat', 'chand', 'chaand', 'sitara', 'dilbar', 'akhiyan', 'chann', 'sohniye',
+      'sohna', 'mahiya', 'mahi', 'supna', 'laado', 'gori', 'chundadi', 'ranjha', 'heer', 'mutiyar',
+      'phulkari', 'kangana', 'jhanjar', 'bhabhi', 'byah', 'diljani', 'sajjan', 'mehndi', 'sindoor',
+      'प्यार', 'इश्क़', 'इश्क', 'मोहब्बत', 'दिल', 'जान', 'सनम', 'सजना', 'लाडो', 'गोरी', 'नज़र', 'चाँद', 'ख्वाब', 'धड़कन'
+    ],
+    Party: [
+      'party', 'dance', 'dancing', 'danced', 'club', 'clubbing', 'dj', 'remix', 'disco', 'drink', 'drinking',
+      'drinks', 'alcohol', 'liquor', 'bottle', 'bottles', 'drunk', 'hangover', 'weekend', 'saturday', 'friday',
+      'floor', 'dancefloor', 'celebrate', 'celebration', 'bass', 'groove', 'vibe', 'vibes', 'shots', 'champagne',
+      'whiskey', 'vodka', 'tequila', 'beer', 'cheers', 'lit', 'banger', 'rhythm',
+      'nach', 'naach', 'nachle', 'daaru', 'daru', 'peg', 'theka', 'sharab', 'sharaab', 'nasha', 'nashe',
+      'speaker', 'thumka', 'chalti', 'kamariya', 'jawaani', 'latka', 'jhatka', 'masti', 'hungama', 'nakhra',
+      'mehfil', 'dhol', 'dholak', 'shor', 'dhamaal', 'patola', 'chikni', 'ghungroo',
+      'bhangra', 'patiala', 'nacch', 'gidha', 'giddha', 'lalkara', 'boli', 'boliyan', 'laung', 'botal', 'jashn',
+      'नाच', 'दारू', 'शराब', 'नशा', 'मस्ती', 'जवानी', 'कमरिया', 'ठुमका', 'झटका', 'धमाल', 'महफिल', 'बोतल', 'जश्न'
+    ],
+    Aura: [
+      'king', 'kings', 'boss', 'power', 'powerful', 'empire', 'throne', 'crown', 'mafia', 'gang', 'gangster',
+      'weapon', 'weapons', 'gun', 'guns', 'rifle', 'bullet', 'bullets', 'car', 'cars', 'enemy', 'enemies',
+      'haters', 'fear', 'feared', 'respect', 'attitude', 'swag', 'flex', 'hustle', 'grind', 'legend', 'legendary',
+      'dominance', 'dominant', 'brotherhood', 'rules', 'ruler', 'outlaw', 'savage', 'beast', 'alpha', 'unstoppable',
+      'money', 'cash', 'millions', 'loyal', 'loyalty', 'blood', 'war', 'warrior', 'victory', 'champ',
+      'yaar', 'yaari', 'yaaran', 'beli', 'vairi', 'asla', 'aslaa', 'gaddi', 'gaddiyan', 'thar', 'fortuner',
+      'shonk', 'rutba', 'anakh', 'mucch', 'kundi', 'pind', 'ghoda', 'karobaar', 'khauf', 'dabang', 'dabangg',
+      'sarkar', 'jatt', 'jaat', 'jaatni', 'sher', 'badmash', 'badmashi', 'hooter', 'awara', 'system', 'systumm',
+      'dunali', 'velly', 'raula', 'rob', 'rohb', 'kaafila', 'shikaar', 'kabze', 'choudhar', 'kalesh', 'bahmani',
+      'avastha', 'tashan', 'aukad', 'aukaat', 'khatarnak', 'gunda', 'raj', 'raja', 'baap', 'sheran', 'zidd',
+      'यार', 'यारी', 'असला', 'बदमाश', 'बदमाशी', 'चौधर', 'खौफ', 'सरकार', 'रुतबा', 'शेर', 'कब्जे', 'टशन', 'औकात', 'सिस्टम'
+    ]
+  };
+
+  const KNOWN_SET = new Set(Object.values(PRE_TRAINED).flat().map(w => w.toLowerCase()));
+
+  function saveState() {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(tagCache));
+    localStorage.setItem(LEARNED_KEY, JSON.stringify(learnedMemory));
+  }
+
+  function makeKey(song) {
+    if (!song) return '';
+    return `${(song.name || '').toLowerCase().trim()}__${(song.artist || '').toLowerCase().trim()}`;
+  }
+
+  async function fetchTimeout(url, ms = 2200) {
+    const ctrl = new AbortController();
+    const id = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(id);
+      return res;
+    } catch (e) {
+      clearTimeout(id);
+      throw e;
+    }
+  }
+
+  function cleanNoise(txt) {
+    if (!txt) return '';
+    return txt
+      .split(/\r?\n/)
+      .filter(l => !/play this beat|on the beat|music by|lyrics by|composed by|directed by|copyright/i.test(l))
+      .join(' ')
+      .replace(/play this beat/gi, '')
+      .trim();
+  }
+
+  async function fetchFastLyrics(title, artist) {
+    const cleanTitle = title.replace(/[’‘]/g, "'").replace(/\(.*?\)|\[.*?\]|- From.*$/gi, '').trim();
+    const tokens = artist.toLowerCase().split(/,|&|feat\.|ft\.|\|/i).map(x => x.trim()).filter(x => x.length >= 3);
+    const primary = tokens[0] || '';
+
+    const p1 = fetchTimeout(`https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(primary)}`)
+      .then(r => r.json())
+      .then(list => {
+        if (!Array.isArray(list)) return '';
+        const m = list.find(x => (x.plainLyrics || x.syncedLyrics) && tokens.some(tok => (x.artistName || '').toLowerCase().includes(tok)));
+        return m ? cleanNoise(m.plainLyrics || m.syncedLyrics).slice(0, 1500) : '';
+      }).catch(() => '');
+
+    const p2 = fetchTimeout(`https://api.lyrics.ovh/v1/${encodeURIComponent(primary)}/${encodeURIComponent(cleanTitle)}`)
+      .then(r => r.ok ? r.json() : null)
+      .then(d => d?.lyrics ? cleanNoise(d.lyrics).slice(0, 1500) : '')
+      .catch(() => '');
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    return r1 || r2 || '';
+  }
+
+  function scoreText(title, combinedText) {
+    const text = combinedText.toLowerCase().replace(/[’‘]/g, "'");
+    const scores = { Love: 0, Sad: 0, Party: 0, Aura: 0 };
+
+    const rules = [
+      { rx: /\b(i'm done|im done|done with|had enough|tired of|sick of|give up|walk away|let go|move on|over you|exhausted)\b/g, mood: 'Sad', pts: 15 },
+      { rx: /\b(not like|ain't like|never like|nothing like|different breed|my level)\b/g, mood: 'Aura', pts: 14 },
+      { rx: /\b(broke my heart|broken heart|todya dil|dil tod|fake love|no love|left me|false promise)\b/g, mood: 'Sad', pts: 14 }
+    ];
+
+    rules.forEach(r => {
+      if (r.rx.test(text)) {
+        scores[r.mood] += r.pts;
+        scores.Love -= 6;
+      }
+    });
+
+    Object.entries(PRE_TRAINED).forEach(([mood, list]) => {
+      list.forEach(w => {
+        if (/[\u0900-\u097F]/.test(w)) {
+          if (text.includes(w)) scores[mood] += 4.5;
+        } else {
+          const m = text.match(new RegExp(`\\b${w}\\b`, 'g'));
+          if (m) scores[mood] += Math.min(m.length, 5) * 2.4 + (title.toLowerCase().includes(w) ? 3.5 : 0);
+        }
+      });
+    });
+
+    Object.entries(learnedMemory).forEach(([word, meaning]) => {
+      if (text.includes(word)) {
+        Object.entries(PRE_TRAINED).forEach(([mood, list]) => {
+          if (list.some(k => meaning.includes(k))) scores[mood] += 3;
+        });
+      }
+    });
+
+    if (scores.Sad >= 11 && scores.Love > 0) scores.Love = Math.round(scores.Love * 0.35);
+    return scores;
+  }
+
+  async function deepLearnFromWeb(title, artist, lyrics) {
+    const cleanTitle = title.replace(/[’‘]/g, "'").replace(/\(.*?\)|\[.*?\]|- From.*$/gi, '').trim();
+    const primary = artist.split(/,|&|feat\.|ft\./i)[0].trim();
+    let webSnippet = '';
+
+    try {
+      const q = `"${cleanTitle}" "${primary}" song lyrics meaning`;
+      const res = await fetchTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`)}`, 2500);
+      if (res.ok) {
+        const j = await res.json();
+        const doc = new DOMParser().parseFromString(j.contents || '', 'text/html');
+        webSnippet = Array.from(doc.querySelectorAll('.result__snippet')).map(e => e.textContent.trim()).slice(0, 3).join(' ');
+      }
+    } catch (e) {}
+
+    const blob = `${title} ${lyrics} ${webSnippet}`.trim();
+    let translated = '';
+    if (blob.length > 3) {
+      try {
+        const tRes = await fetchTimeout(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(blob.slice(0, 750))}`, 2200);
+        if (tRes.ok) {
+          const tData = await tRes.json();
+          if (Array.isArray(tData?.[0])) translated = tData[0].map(s => s[0] || '').join(' ');
+        }
+      } catch (e) {}
+    }
+
+    const stop = new Set(['that', 'this', 'with', 'from', 'your', 'have', 'they', 'will', 'what', 'when', 'where', 'there', 'their', 'about', 'would', 'could', 'into', 'just', 'like', 'know', 'want', 'make', 'time', 'song', 'lyrics', 'official', 'video', 'music', 'feat', 'remix']);
+    const unknowns = blob.toLowerCase().replace(/[^a-z\u0900-\u097F\s]/g, ' ').split(/\s+/)
+      .filter(w => w.length >= 4 && !stop.has(w) && !KNOWN_SET.has(w) && !learnedMemory[w]);
+
+    const freq = {};
+    unknowns.forEach(w => { freq[w] = (freq[w] || 0) + 1; });
+    const top3 = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]);
+
+    for (const w of top3) {
+      try {
+        const wRes = await fetchTimeout(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(w)}`, 1800);
+        if (wRes.ok) {
+          const wData = await wRes.json();
+          const mean = (wData?.[0]?.[0]?.[0] || '').toLowerCase().trim();
+          if (mean && mean !== w) learnedMemory[w] = mean;
+        }
+      } catch (e) {}
+    }
+
+    return `${webSnippet} ${translated}`;
+  }
+
+  async function classifySong(song) {
+    if (!song) return { language: 'Bollywood', mood: 'Love' };
+    const key = makeKey(song);
+    if (tagCache[key]) {
+      song.aiLanguage = tagCache[key].language;
+      song.aiMood = tagCache[key].mood;
+      return tagCache[key];
+    }
+
+    const title = song.name || '';
+    const artist = song.artist || '';
+    const lyrics = await fetchFastLyrics(title, artist);
+    let fullText = `${title} ${artist} ${lyrics}`;
+    let scores = scoreText(title, fullText);
+
+    const sorted = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+    if (!(sorted[0][1] >= 7 && (sorted[0][1] - sorted[1][1]) >= 3)) {
+      const extra = await deepLearnFromWeb(title, artist, lyrics);
+      fullText += ` ${extra}`;
+      scores = scoreText(title, fullText);
+    }
+
+    const low = fullText.toLowerCase();
+    let language = 'Bollywood';
+    const hr = ['haryanvi', 'tanne', 'manne', 'chhora', 'chhori', 'ghana', 'bhola', 'jaat', 'falani', 'laado', 'bairan', 'nimana', 'aala', 'aali', 'todya', 'chodgi', 'modgi', 'kalesh', 'avastha', 'sonipat', 'pabra', 'masoom sharma', 'amanraj gill', 'bintu pabra'].filter(w => low.includes(w)).length;
+    const pb = ['punjabi', 'tenu', 'mainu', 'assi', 'tussi', 'vich', 'naal', 'kudi', 'mundeya', 'gabru', 'jatt', 'jatti', 'sohniye', 'akhiyan', 'hanju', 'pind', 'gallan', 'kinna', 'panu', 'aujla', 'bhullar', 'randhawa', 'dosanjh', 'jordan sandhu'].filter(w => low.includes(w)).length;
+
+    if (hr > 0 && hr >= pb) language = 'Haryanvi';
+    else if (pb > 0) language = 'Punjabi';
+    else if (!/[\u0900-\u097F]/.test(lyrics) && !['ishq', 'pyar', 'dil', 'jaan', 'yaar', 'dard', 'mohabbat', 'tere', 'kaho'].some(w => low.includes(w))) language = 'English';
+
+    let mood = 'Love';
+    let best = -999;
+    ['Love', 'Sad', 'Party', 'Aura'].forEach(m => {
+      if (scores[m] > best) { best = scores[m]; mood = m; }
+    });
+
+    const result = { language, mood };
+    song.aiLanguage = language;
+    song.aiMood = mood;
+    tagCache[key] = result;
+    saveState();
+    return result;
+  }
+
+  function getCachedOrInstant(song) {
+    if (!song) return { language: 'Bollywood', mood: 'Love' };
+    if (song.aiLanguage && song.aiMood) return { language: song.aiLanguage, mood: song.aiMood };
+    const cached = tagCache[makeKey(song)];
+    if (cached) {
+      song.aiLanguage = cached.language;
+      song.aiMood = cached.mood;
+      return cached;
+    }
+    // Instant fallback from 270+ pre-trained words if background scan hasn't reached this song yet
+    const s = scoreText(song.name || '', `${song.name || ''} ${song.artist || ''}`);
+    let mood = 'Love', best = -999;
+    ['Love', 'Sad', 'Party', 'Aura'].forEach(m => { if (s[m] > best) { best = s[m]; mood = m; } });
+    return { language: 'Bollywood', mood };
+  }
+
+  return {
+    async tagLibrary(songsArray) {
+      if (!Array.isArray(songsArray) || songsArray.length === 0) return;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < songsArray.length) {
+          const i = cursor++;
+          await classifySong(songsArray[i]);
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      console.log(` SongMind AI: ${songsArray.length} songs tagged & cached.`);
+    },
+
+    async ensureTag(song) {
+      return await classifySong(song);
+    },
+
+    resetHistory(idx) {
+      smartHistory.clear();
+      if (typeof idx === 'number') smartHistory.add(idx);
+    },
+
+    getNextSmartIndex(currIdx, songsList) {
+      if (!Array.isArray(songsList) || songsList.length <= 1) return 0;
+      smartHistory.add(currIdx);
+
+      const currSong = songsList[currIdx];
+      const currMeta = getCachedOrInstant(currSong);
+      const currArtists = (currSong.artist || '').toLowerCase().split(/,|&|feat\.|ft\./i).map(a => a.trim()).filter(a => a.length > 2);
+
+      const candidates = [];
+      for (let i = 0; i < songsList.length; i++) {
+        if (i === currIdx || !songsList[i]) continue;
+        candidates.push({ index: i, meta: getCachedOrInstant(songsList[i]) });
+      }
+
+      // 1. Same Language + Same Mood (e.g. Haryanvi Aura -> Haryanvi Aura)
+      let pool = candidates.filter(c => c.meta.language === currMeta.language && c.meta.mood === currMeta.mood);
+      // 2. Fallback: Same Mood across languages
+      if (pool.length === 0) pool = candidates.filter(c => c.meta.mood === currMeta.mood);
+      // 3. Fallback: Same Language
+      if (pool.length === 0) pool = candidates.filter(c => c.meta.language === currMeta.language);
+      if (pool.length === 0) pool = candidates;
+
+      // Unplayed filter
+      let unplayed = pool.filter(c => !smartHistory.has(c.index));
+      if (unplayed.length === 0) {
+        pool.forEach(c => smartHistory.delete(c.index));
+        unplayed = pool;
+      }
+
+      // Priority to same artist
+      const scored = unplayed.map(c => {
+        let pts = 10;
+        const candArtists = (songsList[c.index].artist || '').toLowerCase().split(/,|&|feat\.|ft\./i).map(a => a.trim());
+        if (currArtists.some(a => candArtists.includes(a))) pts += 35;
+        return { index: c.index, pts };
+      });
+
+      scored.sort((a, b) => b.pts - a.pts);
+      const top = scored.slice(0, Math.min(5, scored.length));
+      const picked = top[Math.floor(Math.random() * top.length)];
+
+      smartHistory.add(picked.index);
+      return picked.index;
+    }
+  };
+})();
+
+/* =================  PLAYER MODE POPUP (STRAIGHT / PLAYLIST) ================= */
+let playerQueueMode = localStorage.getItem('player_queue_mode') || 'straight';
 let activeLockedPlaylist = localStorage.getItem('active_locked_playlist') || null;
 let playlistPlayedTracker = new Set();
-let smartShuffleHistory = new Set();
 
 function resetPlaylistCycle(keepCurrent = true) {
     playlistPlayedTracker.clear();
@@ -3178,7 +3519,7 @@ function resetPlaylistCycle(keepCurrent = true) {
     }
 }
 
-// Playlist ke andar se gaana chalane par us playlist ko auto-lock karo
+// Playlist ke andar se gaana chalane par us playlist ko auto-lock karo aur cycle reset karo
 document.addEventListener('click', (e) => {
     const insidePlaylist = e.target.closest('#playlist-internal-songs') || e.target.closest('.playlist-detail-header');
     if (insidePlaylist) {
@@ -3194,6 +3535,7 @@ document.addEventListener('click', (e) => {
 function getActivePlaylistIndices() {
     if (typeof userLibrary === 'undefined' || !userLibrary.playlists) return [];
 
+    // 1. Pehle check karo ki locked playlist mein current song hai ya nahi
     if (activeLockedPlaylist && userLibrary.playlists[activeLockedPlaylist]) {
         const list = userLibrary.playlists[activeLockedPlaylist]
             .map(entry => resolveSongIndex(entry))
@@ -3201,6 +3543,7 @@ function getActivePlaylistIndices() {
         if (list.includes(currentIndex)) return list;
     }
 
+    // 2. Warna woh playlist dhoondho jisme current song actually hai
     for (const plName of Object.keys(userLibrary.playlists)) {
         const list = userLibrary.playlists[plName]
             .map(entry => resolveSongIndex(entry))
@@ -3214,290 +3557,29 @@ function getActivePlaylistIndices() {
             return list;
         }
     }
+
     return [];
 }
 
-// ================= SMART SHUFFLE (LYRICS MOOD SCANNER + 1-TAP MOOD TAGS) =================
-let customSongMoods = JSON.parse(localStorage.getItem('custom_song_moods') || '{}');
-
-function getSongMoodKey(song) {
-    if (!song) return '';
-    return (song.url || `${song.name}_${song.artist}`).toLowerCase().trim();
-}
-
-function getSongPlaylists(songIdx) {
-    const names = [];
-    if (typeof userLibrary !== 'undefined' && userLibrary.playlists) {
-        Object.keys(userLibrary.playlists).forEach(plName => {
-            const indices = userLibrary.playlists[plName]
-                .map(entry => resolveSongIndex(entry))
-                .filter(idx => idx !== -1);
-            if (indices.includes(songIdx)) names.push(plName.toLowerCase());
-        });
-    }
-    return names;
-}
-
-// Saved ya cached lyrics nikalne ke liye helper
-function extractSongLyricsText(song, songIdx) {
-    if (!song) return '';
-    if (typeof song.lyrics === 'string') return song.lyrics;
-    if (Array.isArray(song.lyrics)) return song.lyrics.map(l => l.text || l.line || '').join(' ');
-
-    // Current playing song ki screen lyrics check karo
-    if (songIdx === currentIndex) {
-        const lyricBox = document.querySelector('#lyrics-container, .lyrics-content, #full-lyrics-box');
-        if (lyricBox && lyricBox.innerText) return lyricBox.innerText;
-    }
-
-    // LocalStorage lyrics cache check karo
-    try {
-        const cached = localStorage.getItem(`lyrics_${song.name}`) || localStorage.getItem(`lyric_${song.url}`);
-        if (cached) return cached;
-    } catch (e) {}
-
-    return '';
-}
-
-function detectSongCategoryAndMood(song, songIdx) {
-    const plNames = getSongPlaylists(songIdx).join(' ');
-    const lyricsText = extractSongLyricsText(song, songIdx);
-    const metaText = `${song.name || ''} ${song.artist || ''} ${song.category || ''} ${song.genre || ''} ${plNames}`.toLowerCase();
-    const fullText = `${metaText} ${lyricsText.toLowerCase()}`;
-
-    // 1. STRICT LANGUAGE / INDUSTRY LOCK
-    let category = 'bollywood';
-
-    const haryanviKeys = [
-        'haryanvi', 'masoom sharma', 'dhanda nyoliwala', 'raju punjabi', 'sapna choudhary',
-        'renuka panwar', 'khasa aala chahar', 'gulzaar chhaniwala', 'sumit goswami',
-        'billa sonipat', 'amit saini', 'rohtak', 'jaat', 'hooter', 'awara', 'amanraj gill',
-        'shiva choudhary', 'bhola', 'haryane'
-    ];
-
-    const punjabiKeys = [
-        'punjabi', 'sidhu moose', 'karan aujla', 'diljit', 'ap dhillon', 'shubh',
-        'guru randhawa', 'gurnam bhullar', 'harrdy sandhu', 'mankirt', 'parmish verma',
-        'ammy virk', 'nimrat khaira', 'jatt', 'lahore', 'pent straight', 'sohniye',
-        'bunny johal', 'harkirat sangha', 'garry sandhu', 'sharry mann', 'babbu maan',
-        'ohi yaar', 'beli', 'vairi', 'akhiyan', 'hanju', 'sardaar', 'gabru', 'kudi', 'mundeya'
-    ];
-
-    const englishKeys = [
-        'english', 'taylor swift', 'justin bieber', 'weeknd', 'ed sheeran', 'eminem',
-        'drake', 'alan walker', 'marshmello', 'dua lipa', 'post malone', 'billie eilish'
-    ];
-
-    if (haryanviKeys.some(k => fullText.includes(k))) {
-        category = 'haryanvi';
-    } else if (punjabiKeys.some(k => fullText.includes(k))) {
-        category = 'punjabi';
-    } else if (englishKeys.some(k => fullText.includes(k))) {
-        category = 'english';
-    }
-
-    // 2. USER KA MANUAL 1-TAP MOOD TAG (Sabse pehle check hoga)
-    const manualMood = customSongMoods[getSongMoodKey(song)];
-    if (manualMood) {
-        return { category, mood: manualMood, playlists: getSongPlaylists(songIdx) };
-    }
-
-    // 3. DEEP LYRICS + KEYWORD MOOD SCORING ('aura' | 'love' | 'sad' | 'party')
-    const moodLexicon = {
-        aura: [
-            'yaar', 'yaari', 'ohi yaar', 'beli', 'vairi', 'asla', 'gaddi', 'shonk', 'rutba',
-            'anakh', 'badmash', 'hooter', 'awara', 'mafia', 'system', 'dabbi', 'dunali',
-            'sardaar', 'king', 'boss', 'flex', 'aura', 'bhai', 'dosti', 'thar', 'fortuner',
-            'rolls', 'blender', 'gang', 'shikaar', 'raaj', 'sher', 'mucch', 'kundi', 'pind'
-        ],
-        love: [
-            'love', 'romantic', 'akhiyan', 'ishq', 'chann', 'sohniye', 'pyar', 'mahiya',
-            'rooh', 'supna', 'dil', 'jaan', 'mohabbat', 'sanam', 'nayan', 'sajna', 'heeriye',
-            'ranjha', 'dilbar', 'rabba', 'tera', 'meri', 'sohn', 'humsafar', 'chand', 'naina'
-        ],
-        sad: [
-            'sad', 'hanju', 'judai', 'dhokha', 'kalla', 'dard', 'tutt', 'yaad', 'bewafa',
-            'chaahunga', 'sataya', 'heartbreak', 'tanhai', 'rona', 'zakhm', 'khamoshi',
-            'alvida', 'arijit', 'b praak', 'jaani', 'alone', 'broken', 'hamdard', 'agar tum',
-            'chhod', 'roya', 'kismat', 'adhura'
-        ],
-        party: [
-            'party', 'dj', 'remix', 'club', 'dance', 'beat', 'nach', 'daru', 'peg', 'floor',
-            'yimmy', 'hookah', 'dil chori', 'patola', 'bom diggy', 'kala chashma', 'chull',
-            'bhangra', 'bass', 'thumka', 'patiala', 'disco', 'nacch'
-        ]
-    };
-
-    let bestMood = 'love';
-    let maxHits = 0;
-
-    Object.keys(moodLexicon).forEach(m => {
-        let hits = 0;
-        moodLexicon[m].forEach(word => {
-            if (metaText.includes(word)) hits += 3; // Title/Artist/Playlist match = high weight
-            else if (lyricsText && lyricsText.toLowerCase().includes(word)) hits += 2; // Lyrics match
-        });
-        if (hits > maxHits) {
-            maxHits = hits;
-            bestMood = m;
-        }
-    });
-
-    return { category, mood: bestMood, playlists: getSongPlaylists(songIdx) };
-}
-
-function getArtistTokens(artistStr) {
-    if (!artistStr) return [];
-    return artistStr
-        .toLowerCase()
-        .split(/,|&|feat\.|ft\.|\|/i)
-        .map(a => a.trim())
-        .filter(a => a.length > 1 && a !== 'unknown artist');
-}
-
-function getNextSmartShuffleIndex() {
-    if (!Array.isArray(playlist) || playlist.length <= 1) return 0;
-
-    smartShuffleHistory.add(currentIndex);
-    const currentSong = playlist[currentIndex] || {};
-    const currentMeta = detectSongCategoryAndMood(currentSong, currentIndex);
-    const currentArtists = getArtistTokens(currentSong.artist);
-
-    // Step 1: Same Language/Category filter (e.g. Punjabi -> Punjabi ONLY)
-    let sameCategoryPool = [];
-    for (let i = 0; i < playlist.length; i++) {
-        if (i === currentIndex) continue;
-        const candMeta = detectSongCategoryAndMood(playlist[i], i);
-        if (candMeta.category === currentMeta.category) {
-            sameCategoryPool.push({ index: i, meta: candMeta });
-        }
-    }
-
-    if (sameCategoryPool.length === 0) {
-        sameCategoryPool = playlist
-            .map((s, i) => ({ index: i, meta: detectSongCategoryAndMood(s, i) }))
-            .filter(item => item.index !== currentIndex);
-    }
-
-    // Step 2: Same Language + SAME MOOD (e.g. Punjabi + Love -> ONLY Punjabi + Love, NOT Aura/Sad)
-    let exactVibePool = sameCategoryPool.filter(item => item.meta.mood === currentMeta.mood);
-    let workingPool = exactVibePool.length > 0 ? exactVibePool : sameCategoryPool;
-
-    // Step 3: Unplayed songs filter
-    let unplayedPool = workingPool.filter(item => !smartShuffleHistory.has(item.index));
-    if (unplayedPool.length === 0) {
-        workingPool.forEach(item => smartShuffleHistory.delete(item.index));
-        unplayedPool = workingPool;
-    }
-
-    // Step 4: Same Artist / Same Playlist ko priority score do
-    const scored = unplayedPool.map(item => {
-        let score = 10;
-        const candArtists = getArtistTokens(playlist[item.index].artist);
-        if (currentArtists.some(a => candArtists.includes(a))) score += 40;
-        if (item.meta.playlists.some(p => currentMeta.playlists.includes(p))) score += 30;
-        return { index: item.index, score };
-    });
-
-    scored.sort((a, b) => b.score - a.score);
-    const topChoices = scored.slice(0, Math.min(5, scored.length));
-    const chosen = topChoices[Math.floor(Math.random() * topChoices.length)];
-
-    smartShuffleHistory.add(chosen.index);
-    return chosen.index;
-}
-
-// ================= 1-TAP MOOD TAG IN SONG (•••) MENU =================
-window.setSongCustomMood = function(songIdx, mood) {
-    const song = playlist[songIdx];
-    if (!song) return;
-    const key = getSongMoodKey(song);
-    customSongMoods[key] = mood;
-    localStorage.setItem('custom_song_moods', JSON.stringify(customSongMoods));
-
-    const labels = { love: '❤️ Love', sad: '💔 Sad', aura: '🔥 Aura', party: '🪩 Party' };
-    if (typeof showTempMessage === 'function') {
-        showTempMessage(` Mood tagged: ${labels[mood] || mood}`);
-    }
-    if (typeof closeSongMenu === 'function') closeSongMenu();
-};
-
-if (typeof window.openSongMenu === 'function' && !window.openSongMenu.moodWrapped) {
-    const origOpenSongMenu = window.openSongMenu;
-    window.openSongMenu = function(event, index) {
-        origOpenSongMenu(event, index);
-        setTimeout(() => {
-            const song = playlist[index];
-            if (!song) return;
-
-            // Open song menu container dhoondo
-            const menuEl = document.getElementById('song-options-menu')
-                || document.getElementById('song-context-menu')
-                || document.querySelector('.song-menu-popup, .context-menu, [id*="song-menu" i]');
-
-            if (!menuEl || menuEl.querySelector('#mood-tag-pill-bar')) return;
-
-            const currentMood = detectSongCategoryAndMood(song, index).mood;
-            const moods = [
-                { id: 'love', label: '❤️ Love' },
-                { id: 'sad', label: '💔 Sad' },
-                { id: 'aura', label: '🔥 Aura' },
-                { id: 'party', label: '🪩 Party' }
-            ];
-
-            const bar = document.createElement('div');
-            bar.id = 'mood-tag-pill-bar';
-            bar.style.cssText = `
-                padding: 10px 12px;
-                border-top: 0.5px solid rgba(255,255,255,0.14);
-                display: grid;
-                grid-template-columns: repeat(2, 1fr);
-                gap: 6px;
-            `;
-
-            bar.innerHTML = moods.map(m => {
-                const active = currentMood === m.id;
-                return `
-                    <div onclick="event.stopPropagation(); setSongCustomMood(${index}, '${m.id}')" style="
-                        padding: 6px 8px;
-                        border-radius: 10px;
-                        font-size: 12px;
-                        font-weight: ${active ? '700' : '500'};
-                        text-align: center;
-                        cursor: pointer;
-                        color: white;
-                        background: ${active ? 'rgba(29, 185, 84, 0.28)' : 'rgba(255, 255, 255, 0.08)'};
-                        border: 1px solid ${active ? '#1DB954' : 'rgba(255, 255, 255, 0.14)'};
-                    ">${m.label}</div>
-                `;
-            }).join('');
-
-            menuEl.appendChild(bar);
-        }, 30);
-    };
-    window.openSongMenu.moodWrapped = true;
-}
-
-
-
 window.nextSong = function() {
-    if (playerQueueMode === 'smart') {
-        if (playlist.length > 0) {
-            currentIndex = getNextSmartShuffleIndex();
-            loadSong(currentIndex);
-            if (audio) audio.play();
-            if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
-            return;
-        }
+        if (playerQueueMode === 'smart' && playlist.length > 0) {
+        currentIndex = SongMindEngine.getNextSmartIndex(currentIndex, playlist);
+        loadSong(currentIndex);
+        if (audio) audio.play();
+        if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
+        return;
     }
-
     if (playerQueueMode === 'playlist') {
         const plIndices = getActivePlaylistIndices();
         if (plIndices.length > 0) {
+            // Current song ko played mark karo
             playlistPlayedTracker.add(currentIndex);
+
+            // Check karo kya is playlist ke saare gaane (25..30..01..24) baj chuke hain?
             const unplayedExists = plIndices.some(idx => !playlistPlayedTracker.has(idx));
 
             if (!unplayedExists) {
+                // Saare gaane complete! Ab automatically Straight mode par wapas aa jao
                 playerQueueMode = 'straight';
                 localStorage.setItem('player_queue_mode', 'straight');
                 playlistPlayedTracker.clear();
@@ -3505,9 +3587,12 @@ window.nextSong = function() {
                 if (typeof showTempMessage === 'function') {
                     showTempMessage(` Playlist finished • Switched to Straight`);
                 }
+                // Neeche Straight mode ke code se normal agla gaana chalega
             } else {
+                // Wrap-around: 25 -> 26 -> ... -> 30 -> 01 -> 02 -> ... -> 24
                 const pos = plIndices.indexOf(currentIndex);
                 let nextIdx = -1;
+
                 for (let step = 1; step <= plIndices.length; step++) {
                     const candidate = plIndices[(pos + step) % plIndices.length];
                     if (!playlistPlayedTracker.has(candidate)) {
@@ -3515,6 +3600,7 @@ window.nextSong = function() {
                         break;
                     }
                 }
+
                 if (nextIdx !== -1) {
                     currentIndex = nextIdx;
                     playlistPlayedTracker.add(currentIndex);
@@ -3527,7 +3613,7 @@ window.nextSong = function() {
         }
     }
 
-    // Straight Mode
+    // Straight Mode (Normal Library Sequence)
     if (playlist.length > 0) {
         currentIndex = (currentIndex + 1) % playlist.length;
         loadSong(currentIndex);
@@ -3567,21 +3653,25 @@ function findPlayerModeButton() {
             return leftBtn;
         }
     }
+
     const byId = document.getElementById('shuffle-btn') || document.getElementById('mode-btn');
     if (byId && !byId.closest('#library-screen')) return byId;
+
     return null;
 }
 
 function updatePlayerModeButtonUI(btn) {
     if (!btn) return;
     const icon = btn.tagName === 'I' ? btn : btn.querySelector('i');
-    if (playerQueueMode === 'smart') {
+        if (playerQueueMode === 'smart') {
         btn.style.color = '#1DB954';
         if (icon) {
             icon.className = 'fas fa-random';
             icon.style.color = '#1DB954';
         }
-    } else if (playerQueueMode === 'playlist') {
+    } else 
+
+    if (playerQueueMode === 'playlist') {
         btn.style.color = '#ff3b30';
         if (icon) {
             icon.className = 'fas fa-list-ul';
@@ -3603,12 +3693,11 @@ function setPlayerQueueMode(mode) {
 
     const btn = findPlayerModeButton();
     updatePlayerModeButtonUI(btn);
-
-    if (mode === 'smart') {
-        smartShuffleHistory.clear();
-        if (typeof currentIndex === 'number') smartShuffleHistory.add(currentIndex);
-        if (typeof showTempMessage === 'function') showTempMessage(` Smart Shuffle: Same Category Mode`);
-    } else if (mode === 'playlist') {
+        if (mode === 'smart') {
+        SongMindEngine.resetHistory(currentIndex);
+        if (typeof showTempMessage === 'function') showTempMessage(` Smart Shuffle: AI Mood & Vibe`);
+    } else 
+    if (mode === 'playlist') {
         resetPlaylistCycle(true);
         const plIndices = getActivePlaylistIndices();
         if (plIndices.length > 0 && activeLockedPlaylist) {
@@ -3650,7 +3739,7 @@ function openPlayerModePopup(btn) {
         position: fixed;
         bottom: ${bottomPos}px;
         left: ${leftPos}px;
-        width: 205px;
+        width: 190px;
         background: linear-gradient(145deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.04) 100%);
         backdrop-filter: blur(22px) saturate(185%);
         -webkit-backdrop-filter: blur(22px) saturate(185%);
@@ -3669,24 +3758,23 @@ function openPlayerModePopup(btn) {
 
     const isStraight = playerQueueMode === 'straight';
     const isPlaylist = playerQueueMode === 'playlist';
-    const isSmart = playerQueueMode === 'smart';
-
+const isSmart = playerQueueMode === 'smart';
     popup.innerHTML = `
-        <div id="mode-opt-straight" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isStraight ? '700' : '500'}; cursor: pointer; border-bottom: 0.5px solid rgba(255,255,255,0.16);">
+        <div id="mode-opt-straight" style="padding: 15px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 15px; font-weight: ${isStraight ? '700' : '500'}; cursor: pointer; border-bottom: 0.5px solid rgba(255,255,255,0.16);">
             <div style="display: flex; align-items: center; gap: 10px;">
                 <i class="fas fa-long-arrow-alt-right" style="width: 16px; color: rgba(255,255,255,0.9);"></i>
                 <span>Straight</span>
             </div>
             ${isStraight ? '<i class="fas fa-check" style="color: #ff3b30; font-size: 14px;"></i>' : ''}
         </div>
-        <div id="mode-opt-playlist" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isPlaylist ? '700' : '500'}; cursor: pointer; border-bottom: 0.5px solid rgba(255,255,255,0.16);">
+        <div id="mode-opt-playlist" style="padding: 15px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 15px; font-weight: ${isPlaylist ? '700' : '500'}; cursor: pointer;">
             <div style="display: flex; align-items: center; gap: 10px;">
                 <i class="fas fa-list-ul" style="width: 16px; color: rgba(255,255,255,0.9);"></i>
                 <span>Playlist</span>
             </div>
             ${isPlaylist ? '<i class="fas fa-check" style="color: #ff3b30; font-size: 14px;"></i>' : ''}
         </div>
-        <div id="mode-opt-smart" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isSmart ? '700' : '500'}; cursor: pointer;">
+                <div id="mode-opt-smart" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isSmart ? '700' : '500'}; cursor: pointer; border-top: 0.5px solid rgba(255,255,255,0.16);">
             <div style="display: flex; align-items: center; gap: 10px;">
                 <i class="fas fa-random" style="width: 16px; color: #1DB954;"></i>
                 <span>Smart Shuffle</span>
@@ -3706,6 +3794,8 @@ function openPlayerModePopup(btn) {
     document.getElementById('mode-opt-playlist').onclick = () => setPlayerQueueMode('playlist');
     document.getElementById('mode-opt-smart').onclick = () => setPlayerQueueMode('smart');
 }
+
+
 
 document.addEventListener('click', (e) => {
     const modeBtn = findPlayerModeButton();
@@ -3730,3 +3820,7 @@ setInterval(() => {
         updatePlayerModeButtonUI(btn);
     }
 }, 500);
+
+
+
+
