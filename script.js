@@ -3990,6 +3990,13 @@ const isSmart = playerQueueMode === 'smart';
             </div>
             ${isSmart ? '<i class="fas fa-check" style="color: #1DB954; font-size: 14px;"></i>' : ''}
         </div>
+              <div id="mode-opt-queue" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: #64d2ff; font-size: 14.5px; font-weight: 600; cursor: pointer; border-top: 0.5px solid rgba(255,255,255,0.16);">
+          <div style="display: flex; align-items: center; gap: 10px;">
+              <i class="fas fa-list-ol" style="width: 16px;"></i>
+              <span>Up Next Queue</span>
+          </div>
+          <i class="fas fa-chevron-right" style="font-size: 12px; opacity: 0.7;"></i>
+      </div>
     `;
 
     document.body.appendChild(popup);
@@ -4002,7 +4009,9 @@ const isSmart = playerQueueMode === 'smart';
     document.getElementById('mode-opt-straight').onclick = () => setPlayerQueueMode('straight');
     document.getElementById('mode-opt-playlist').onclick = () => setPlayerQueueMode('playlist');
     document.getElementById('mode-opt-smart').onclick = () => setPlayerQueueMode('smart');
+    document.getElementById('mode-opt-queue').onclick = () => { closePlayerModePopup(); openSmartQueueDrawer(); };
 }
+
 
 
 
