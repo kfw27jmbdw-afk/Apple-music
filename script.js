@@ -1690,6 +1690,9 @@ async function downloadFullPlaylist(playlistName) {
             await cache.put(finalURL, new Response(blob, {
                 headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': blob.size.toString() }
             }));
+            if (typeof fetchAndSaveLyricsOffline === 'function') {
+                await fetchAndSaveLyricsOffline(song.artist, song.name);
+            }
 
             if (!userLibrary.downloaded.includes(idx)) {
                 userLibrary.downloaded.push(idx);
@@ -1862,17 +1865,38 @@ function confirmCreatePlaylist() {
 }
 
 
-function deletePlaylist(playlistName) {
+async function deletePlaylist(playlistName) {
     if (confirm(`Are you sure you want to delete "${playlistName}"?`)) {
         delete userLibrary.playlists[playlistName];
         if (userLibrary.playlistThumbs && userLibrary.playlistThumbs[playlistName]) {
             delete userLibrary.playlistThumbs[playlistName];
         }
-        saveLibraryToDisk();
-        if(typeof renderHomeScreen === "function") renderHomeScreen();
+
+        // 1. Phone ke localStorage mein save karo
+        localStorage.setItem('userLibrary', JSON.stringify(userLibrary));
+
+        // 2. Seedha Cloudflare KV ko force-overwrite karo (Merge nahi, Replace!)
+        clearTimeout(vaultSyncTimer);
+        try {
+            await fetch(VAULT_URL, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    userLibrary: userLibrary,
+                    metaCache: itunesMetaVault,
+                    forceOverwrite: true
+                })
+            });
+            showTempMessage(` "${playlistName}" permanently deleted!`);
+        } catch (e) {
+            console.warn("Cloud delete sync failed:", e);
+        }
+
+        if (typeof renderHomeScreen === "function") renderHomeScreen();
         backToLibraryPlaylists();
     }
 }
+
 
 
 
@@ -2332,9 +2356,14 @@ async function handleDownload() {
         }));
 
         // Library update
+                // Library update
         if (!userLibrary.downloaded.includes(activeIndex)) {
             userLibrary.downloaded.push(activeIndex);
             saveLibraryToDisk();
+        }
+
+        if (typeof fetchAndSaveLyricsOffline === 'function') {
+            await fetchAndSaveLyricsOffline(song.artist, song.name);
         }
 
         showTempMessage(" Saved Offline: " + song.name);
@@ -3259,37 +3288,83 @@ async function updateMediaSession(s) {
 
 let currentLyrics = []; // Ye lyrics ka data yaad rakhega
 
+let offlineLyricsVault = JSON.parse(localStorage.getItem('offline_lyrics_vault_v1') || '{}');
+
+function getLyricsCacheKey(artist, title) {
+    return `${(title || '').toLowerCase().trim()}__${(artist || '').toLowerCase().trim()}`;
+}
+
+async function fetchAndSaveLyricsOffline(artist, title) {
+    const key = getLyricsCacheKey(artist, title);
+    if (offlineLyricsVault[key]) return offlineLyricsVault[key];
+
+    try {
+        const cleanArtist = (artist || '').split(',')[0].split('&')[0].trim();
+        const cleanTitle = (title || '').split('(')[0].split('-')[0].trim();
+        const res = await fetch(`https://lrclib.net/api/search?artist_name=${encodeURIComponent(cleanArtist)}&track_name=${encodeURIComponent(cleanTitle)}`);
+        const data = await res.json();
+
+        if (Array.isArray(data) && data.length > 0) {
+            const track = data.find(t => t.syncedLyrics) || data[0];
+            const savedData = {
+                syncedLyrics: track.syncedLyrics || null,
+                plainLyrics: track.plainLyrics || null
+            };
+            if (savedData.syncedLyrics || savedData.plainLyrics) {
+                offlineLyricsVault[key] = savedData;
+                localStorage.setItem('offline_lyrics_vault_v1', JSON.stringify(offlineLyricsVault));
+                return savedData;
+            }
+        }
+    } catch (e) {}
+    return null;
+}
+
 async function fetchSyncedLyrics(artist, title) {
     const scroller = document.getElementById('lyrics-scroller');
     if (!scroller) return;
-    
+
+    const key = getLyricsCacheKey(artist, title);
+
+    // 1. Pehle Offline Vault check karo (Bina internet ke turant chalega!)
+    if (offlineLyricsVault[key]) {
+        const cached = offlineLyricsVault[key];
+        if (cached.syncedLyrics) {
+            parseLRC(cached.syncedLyrics);
+            return;
+        } else if (cached.plainLyrics) {
+            scroller.innerHTML = cached.plainLyrics
+                .split('\n')
+                .filter(l => l.trim())
+                .map(l => `<p class="lyric-line active">${l}</p>`)
+                .join('');
+            return;
+        }
+    }
+
     scroller.innerHTML = '<p class="lyric-line active"> Searching...</p>';
-    
+
     try {
-        // Naam saaf karna zaroori hai (e.g. "Song Name (Official Video)" se sirf "Song Name")
-        const cleanArtist = artist.split(',')[0].split('&')[0].trim();
-        const cleanTitle = title.split('(')[0].split('-')[0].trim();
-        
-        const res = await fetch(`https://lrclib.net/api/search?artist_name=${encodeURIComponent(cleanArtist)}&track_name=${encodeURIComponent(cleanTitle)}`);
-        const data = await res.json();
-        
-        if (data && data.length > 0) {
-            // Best match dhoondna (syncedLyrics priority hai)
-            const track = data.find(t => t.syncedLyrics) || data[0];
-            
-            if (track.syncedLyrics) {
-                parseLRC(track.syncedLyrics);
-            } else {
-                scroller.innerHTML = '<p class="lyric-line">Synced lyrics not available </p>';
+        const fetched = await fetchAndSaveLyricsOffline(artist, title);
+        if (fetched) {
+            if (fetched.syncedLyrics) {
+                parseLRC(fetched.syncedLyrics);
+            } else if (fetched.plainLyrics) {
+                scroller.innerHTML = fetched.plainLyrics
+                    .split('\n')
+                    .filter(l => l.trim())
+                    .map(l => `<p class="lyric-line active">${l}</p>`)
+                    .join('');
             }
         } else {
             scroller.innerHTML = '<p class="lyric-line">Lyrics not found </p>';
         }
     } catch (err) {
         console.error("Lyrics Error:", err);
-        scroller.innerHTML = '<p class="lyric-line">Connection Error</p>';
+        scroller.innerHTML = '<p class="lyric-line">Offline • Lyrics not saved</p>';
     }
 }
+
 
 function parseLRC(lrcContent) {
     currentLyrics = [];
