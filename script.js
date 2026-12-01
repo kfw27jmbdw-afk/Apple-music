@@ -209,11 +209,11 @@ let itunesMetaVault = JSON.parse(localStorage.getItem('itunes_meta_vault_v1') ||
 let vaultSyncTimer = null;
 
 // Playlists + iTunes Stamps ko Cloudflare KV par permanent save karna
-function pushToCloudVault(includeLibrary = true) {
+function pushToCloudVault(includeLibrary = true, forceOverwrite = false) {
     clearTimeout(vaultSyncTimer);
     vaultSyncTimer = setTimeout(async () => {
         try {
-            const payload = { metaCache: itunesMetaVault };
+            const payload = { metaCache: itunesMetaVault, forceOverwrite };
             if (includeLibrary && typeof userLibrary !== 'undefined') {
                 payload.userLibrary = userLibrary;
             }
@@ -229,36 +229,31 @@ function pushToCloudVault(includeLibrary = true) {
     }, 1000);
 }
 
-// App reinstall ke baad Cloudflare KV se saari Playlists + iTunes Covers wapas lana
 async function pullFromCloudVault() {
     try {
         const res = await fetch(`${VAULT_URL}?t=${Date.now()}`);
         if (!res.ok) return false;
         const data = await res.json();
 
-        // 1. iTunes Stamps Restore
         if (data.metaCache && typeof data.metaCache === 'object') {
             itunesMetaVault = { ...data.metaCache, ...itunesMetaVault };
             localStorage.setItem('itunes_meta_vault_v1', JSON.stringify(itunesMetaVault));
         }
 
-        // 2. Playlists & Favourites Restore (Agar phone ka localStorage khali hai)
         if (data.userLibrary && data.userLibrary.playlists) {
-            const localPlCount = Object.keys(userLibrary.playlists || {}).length;
-            const cloudPlCount = Object.keys(data.userLibrary.playlists || {}).length;
+            const cloudPl = data.userLibrary.playlists || {};
+            const cloudPlCount = Object.keys(cloudPl).length;
 
-            if (localPlCount === 0 && cloudPlCount > 0) {
+            if (cloudPlCount > 0) {
                 userLibrary = {
-                    songs: data.userLibrary.songs || [],
-                    favourites: data.userLibrary.favourites || [],
-                    playlists: data.userLibrary.playlists || {},
-                    playlistThumbs: data.userLibrary.playlistThumbs || {},
+                    songs: [...new Set([...(data.userLibrary.songs || []), ...(userLibrary.songs || [])])],
+                    favourites: [...new Set([...(data.userLibrary.favourites || []), ...(userLibrary.favourites || [])])],
+                    playlists: { ...cloudPl, ...(userLibrary.playlists || {}) },
+                    playlistThumbs: { ...(data.userLibrary.playlistThumbs || {}), ...(userLibrary.playlistThumbs || {}) },
                     downloaded: userLibrary.downloaded || []
                 };
                 localStorage.setItem('userLibrary', JSON.stringify(userLibrary));
-                if (typeof showTempMessage === 'function') {
-                    showTempMessage(` Restored ${cloudPlCount} Playlists from Cloud!`);
-                }
+                console.log(`✅ Merged ${cloudPlCount} playlists from Cloudflare Vault!`);
             }
         }
         return true;
@@ -267,6 +262,7 @@ async function pullFromCloudVault() {
         return false;
     }
 }
+
 
 async function startCloudSync(forceRetryUnstamped = false) {
     console.log("⚡️ Cloud Sync: Checking Vault & Cloudinary...");
