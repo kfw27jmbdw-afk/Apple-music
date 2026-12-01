@@ -3792,19 +3792,22 @@ const SongMindEngine = (() => {
   };
 })();
 
-/* =================  PLAYER MODE POPUP (STRAIGHT / PLAYLIST) ================= */
+/* =================  PLAYER MODE POPUP (STRAIGHT / TRUE NO-REPEAT SHUFFLE) ================= */
 let playerQueueMode = localStorage.getItem('player_queue_mode') || 'straight';
 let activeLockedPlaylist = localStorage.getItem('active_locked_playlist') || null;
 let playlistPlayedTracker = new Set();
+let playlistShuffleHistory = [];
+let isPlaylistShuffled = false;
 
 function resetPlaylistCycle(keepCurrent = true) {
     playlistPlayedTracker.clear();
+    playlistShuffleHistory = [];
     if (keepCurrent && typeof currentIndex === 'number') {
         playlistPlayedTracker.add(currentIndex);
+        playlistShuffleHistory.push(currentIndex);
     }
 }
 
-// Playlist ke andar se gaana chalane par us playlist ko auto-lock karo aur cycle reset karo
 document.addEventListener('click', (e) => {
     const insidePlaylist = e.target.closest('#playlist-internal-songs') || e.target.closest('.playlist-detail-header');
     if (insidePlaylist) {
@@ -3812,6 +3815,9 @@ document.addEventListener('click', (e) => {
         if (titleEl && titleEl.innerText.trim()) {
             activeLockedPlaylist = titleEl.innerText.trim();
             localStorage.setItem('active_locked_playlist', activeLockedPlaylist);
+            if (!e.target.closest('[onclick*="true"]')) {
+                isPlaylistShuffled = false;
+            }
             setTimeout(() => resetPlaylistCycle(true), 50);
         }
     }
@@ -3820,7 +3826,6 @@ document.addEventListener('click', (e) => {
 function getActivePlaylistIndices() {
     if (typeof userLibrary === 'undefined' || !userLibrary.playlists) return [];
 
-    // 1. Pehle check karo ki locked playlist mein current song hai ya nahi
     if (activeLockedPlaylist && userLibrary.playlists[activeLockedPlaylist]) {
         const list = userLibrary.playlists[activeLockedPlaylist]
             .map(entry => resolveSongIndex(entry))
@@ -3828,7 +3833,6 @@ function getActivePlaylistIndices() {
         if (list.includes(currentIndex)) return list;
     }
 
-    // 2. Warna woh playlist dhoondho jisme current song actually hai
     for (const plName of Object.keys(userLibrary.playlists)) {
         const list = userLibrary.playlists[plName]
             .map(entry => resolveSongIndex(entry))
@@ -3847,48 +3851,51 @@ function getActivePlaylistIndices() {
 }
 
 window.nextSong = function() {
-        if (playerQueueMode === 'smart' && playlist.length > 0) {
+    if (playerQueueMode === 'smart' && playlist.length > 0) {
         currentIndex = SongMindEngine.getNextSmartIndex(currentIndex, playlist);
         loadSong(currentIndex);
         if (audio) audio.play();
         if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
         return;
     }
+
     if (playerQueueMode === 'playlist') {
         const plIndices = getActivePlaylistIndices();
         if (plIndices.length > 0) {
-            // Current song ko played mark karo
             playlistPlayedTracker.add(currentIndex);
 
-            // Check karo kya is playlist ke saare gaane (25..30..01..24) baj chuke hain?
-            const unplayedExists = plIndices.some(idx => !playlistPlayedTracker.has(idx));
+            const unplayedPool = plIndices.filter(idx => !playlistPlayedTracker.has(idx));
 
-            if (!unplayedExists) {
-                // Saare gaane complete! Ab automatically Straight mode par wapas aa jao
+            if (unplayedPool.length === 0) {
                 playerQueueMode = 'straight';
+                isPlaylistShuffled = false;
                 localStorage.setItem('player_queue_mode', 'straight');
                 playlistPlayedTracker.clear();
+                playlistShuffleHistory = [];
                 updatePlayerModeButtonUI(findPlayerModeButton());
                 if (typeof showTempMessage === 'function') {
                     showTempMessage(` Playlist finished • Switched to Straight`);
                 }
-                // Neeche Straight mode ke code se normal agla gaana chalega
             } else {
-                // Wrap-around: 25 -> 26 -> ... -> 30 -> 01 -> 02 -> ... -> 24
-                const pos = plIndices.indexOf(currentIndex);
                 let nextIdx = -1;
 
-                for (let step = 1; step <= plIndices.length; step++) {
-                    const candidate = plIndices[(pos + step) % plIndices.length];
-                    if (!playlistPlayedTracker.has(candidate)) {
-                        nextIdx = candidate;
-                        break;
+                if (isPlaylistShuffled) {
+                    nextIdx = unplayedPool[Math.floor(Math.random() * unplayedPool.length)];
+                } else {
+                    const pos = plIndices.indexOf(currentIndex);
+                    for (let step = 1; step <= plIndices.length; step++) {
+                        const candidate = plIndices[(pos + step) % plIndices.length];
+                        if (!playlistPlayedTracker.has(candidate)) {
+                            nextIdx = candidate;
+                            break;
+                        }
                     }
                 }
 
                 if (nextIdx !== -1) {
                     currentIndex = nextIdx;
                     playlistPlayedTracker.add(currentIndex);
+                    playlistShuffleHistory.push(currentIndex);
                     loadSong(currentIndex);
                     if (audio) audio.play();
                     if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
@@ -3898,7 +3905,6 @@ window.nextSong = function() {
         }
     }
 
-    // Straight Mode (Normal Library Sequence)
     if (playlist.length > 0) {
         currentIndex = (currentIndex + 1) % playlist.length;
         loadSong(currentIndex);
@@ -3906,6 +3912,37 @@ window.nextSong = function() {
         if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
     }
 };
+
+window.prevSong = function() {
+    if (playerQueueMode === 'playlist') {
+        const plIndices = getActivePlaylistIndices();
+        if (plIndices.length > 0) {
+            if (isPlaylistShuffled && playlistShuffleHistory.length > 1) {
+                playlistShuffleHistory.pop();
+                currentIndex = playlistShuffleHistory[playlistShuffleHistory.length - 1];
+                loadSong(currentIndex);
+                if (audio) audio.play();
+                if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
+                return;
+            }
+            const pos = plIndices.indexOf(currentIndex);
+            const prevPos = (pos <= 0) ? plIndices.length - 1 : pos - 1;
+            currentIndex = plIndices[prevPos];
+            playlistPlayedTracker.add(currentIndex);
+            loadSong(currentIndex);
+            if (audio) audio.play();
+            if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
+            return;
+        }
+    }
+    if (playlist.length > 0) {
+        currentIndex = (currentIndex - 1 + playlist.length) % playlist.length;
+        loadSong(currentIndex);
+        if (audio) audio.play();
+        if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
+    }
+};
+
 
 window.prevSong = function() {
     if (playerQueueMode === 'playlist') {
