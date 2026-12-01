@@ -1467,12 +1467,15 @@ function openPlaylistDetail(playlistName) {
                 <p style="color: rgba(255,255,255,0.72); margin-top: 4px; font-size: 14px; font-weight: 500;">Playlist • ${validIndices.length} songs</p>
             </div>
 
-            <div style="display: flex; align-items: center; justify-content: center; gap: 16px; width: 100%; margin-top: 20px;">
+                      <div style="display: flex; align-items: center; justify-content: center; gap: 14px; width: 100%; margin-top: 20px;">
                 <button onclick="playPlaylistOrder('${safeName}', true)" style="width: 48px; height: 48px; border-radius: 50%; border: none; background: rgba(255,255,255,0.16); backdrop-filter: blur(15px); -webkit-backdrop-filter: blur(15px); color: white; font-size: 17px; display: flex; align-items: center; justify-content: center; cursor: pointer;">
                     <i class="fas fa-random"></i>
                 </button>
-                <button onclick="playPlaylistOrder('${safeName}', false)" style="flex: 1; max-width: 190px; height: 48px; border-radius: 24px; border: none; background: #ffffff; color: #000000; font-size: 16px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,0.25);">
+                <button onclick="playPlaylistOrder('${safeName}', false)" style="flex: 1; max-width: 185px; height: 48px; border-radius: 24px; border: none; background: #ffffff; color: #000000; font-size: 16px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,0.25);">
                     <i class="fas fa-play" style="font-size: 14px;"></i> Play
+                </button>
+                <button id="pl-download-all-btn" onclick="downloadFullPlaylist('${safeName}')" style="width: 48px; height: 48px; border-radius: 50%; border: none; background: rgba(255,255,255,0.16); backdrop-filter: blur(15px); -webkit-backdrop-filter: blur(15px); color: ${validIndices.length > 0 && validIndices.every(i => (userLibrary.downloaded || []).includes(i)) ? '#30d158' : 'white'}; font-size: 17px; display: flex; align-items: center; justify-content: center; cursor: pointer;">
+                    <i class="fas ${validIndices.length > 0 && validIndices.every(i => (userLibrary.downloaded || []).includes(i)) ? 'fa-check' : 'fa-arrow-down'}"></i>
                 </button>
             </div>
         </div>
@@ -1606,14 +1609,114 @@ function playPlaylistOrder(playlistName, shuffle = false) {
     const validIndices = entries.map(e => resolveSongIndex(e)).filter(idx => idx !== -1 && playlist[idx]);
     if (validIndices.length === 0) return;
 
-    const chosenIdx = shuffle 
-        ? validIndices[Math.floor(Math.random() * validIndices.length)] 
+    activeLockedPlaylist = playlistName;
+    localStorage.setItem('active_locked_playlist', playlistName);
+    isPlaylistShuffled = !!shuffle;
+
+    // Playlist mode auto-activate karo taaki agle saare gaane isi playlist se aayein
+    playerQueueMode = 'playlist';
+    localStorage.setItem('player_queue_mode', 'playlist');
+    if (typeof updatePlayerModeButtonUI === 'function' && typeof findPlayerModeButton === 'function') {
+        updatePlayerModeButtonUI(findPlayerModeButton());
+    }
+
+    const chosenIdx = shuffle
+        ? validIndices[Math.floor(Math.random() * validIndices.length)]
         : validIndices[0];
+
+    currentIndex = chosenIdx;
+    resetPlaylistCycle(true);
 
     loadSong(chosenIdx);
     if (audio) audio.play();
     updatePlayIcons(true);
+    if (shuffle && typeof showTempMessage === 'function') {
+        showTempMessage(` Shuffling ${playlistName} (${validIndices.length} songs)`);
+    }
 }
+
+let isPlaylistDownloading = false;
+
+async function downloadFullPlaylist(playlistName) {
+    if (isPlaylistDownloading) {
+        showTempMessage(" Download already in progress...");
+        return;
+    }
+
+    const entries = userLibrary.playlists[playlistName] || [];
+    const validIndices = entries.map(e => resolveSongIndex(e)).filter(idx => idx !== -1 && playlist[idx]);
+    if (validIndices.length === 0) {
+        showTempMessage("Playlist is empty!");
+        return;
+    }
+
+    if (!userLibrary.downloaded) userLibrary.downloaded = [];
+
+    const toDownload = validIndices.filter(idx => !userLibrary.downloaded.includes(idx));
+    if (toDownload.length === 0) {
+        showTempMessage(" All songs already downloaded!");
+        return;
+    }
+
+    isPlaylistDownloading = true;
+    const btn = document.getElementById('pl-download-all-btn');
+    if (btn) btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
+
+    const cache = await caches.open('apple-music-v2');
+    let completed = 0;
+
+    for (const idx of toDownload) {
+        const song = playlist[idx];
+        if (!song) continue;
+
+        try {
+            let finalURL;
+            const fetchOptions = { method: 'GET', mode: 'cors', cache: 'no-cache' };
+
+            if (song.isDrive && song.driveId) {
+                if (!accessToken) continue;
+                finalURL = `https://www.googleapis.com/drive/v3/files/${song.driveId}?alt=media`;
+                fetchOptions.headers = { 'Authorization': `Bearer ${accessToken}` };
+            } else if (song.url.startsWith("http") || song.url.startsWith("music/")) {
+                finalURL = song.url;
+            } else {
+                let b64 = song.url.trim();
+                while (b64.length % 4 !== 0) b64 += '=';
+                finalURL = atob(b64);
+            }
+
+            showTempMessage(` Downloading (${completed + 1}/${toDownload.length}): ${song.name}`);
+
+            const res = await fetch(finalURL, fetchOptions);
+            if (!res.ok) continue;
+
+            const blob = await res.blob();
+            await cache.put(finalURL, new Response(blob, {
+                headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': blob.size.toString() }
+            }));
+
+            if (!userLibrary.downloaded.includes(idx)) {
+                userLibrary.downloaded.push(idx);
+            }
+            completed++;
+        } catch (err) {
+            console.warn("Skipped song download:", song.name, err);
+        }
+    }
+
+    saveLibraryToDisk();
+    renderPlaylist();
+    isPlaylistDownloading = false;
+
+    if (btn) {
+        const allDone = validIndices.every(i => userLibrary.downloaded.includes(i));
+        btn.style.color = allDone ? '#30d158' : 'white';
+        btn.innerHTML = `<i class="fas ${allDone ? 'fa-check' : 'fa-arrow-down'}"></i>`;
+    }
+
+    showTempMessage(` Downloaded ${completed} of ${toDownload.length} songs!`);
+}
+
 
 function updatePlayingUI() {
     document.querySelectorAll('.song-item h4').forEach(h4 => h4.style.color = 'white');
