@@ -203,60 +203,148 @@ async function getNextNatureSong(currentTitle) {
    ============================================================ */
 
 const CLOUD_ACC_NAME = "dh7lsxevl";
-window.cloudMusicCache = []; 
+const VAULT_URL = "https://music-brain.v9kt5p79d4.workers.dev/vault";
+window.cloudMusicCache = [];
+let itunesMetaVault = JSON.parse(localStorage.getItem('itunes_meta_vault_v1') || '{}');
+let vaultSyncTimer = null;
 
-async function startCloudSync() {
-    console.log("⚡️ Cloud Sync: Loading full folder into Playlist...");
+// Playlists + iTunes Stamps ko Cloudflare KV par permanent save karna
+function pushToCloudVault(includeLibrary = true) {
+    clearTimeout(vaultSyncTimer);
+    vaultSyncTimer = setTimeout(async () => {
+        try {
+            const payload = { metaCache: itunesMetaVault };
+            if (includeLibrary && typeof userLibrary !== 'undefined') {
+                payload.userLibrary = userLibrary;
+            }
+            await fetch(VAULT_URL, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+            console.log("☁️ Permanent Vault Synced!");
+        } catch (e) {
+            console.warn("Vault push skipped:", e);
+        }
+    }, 1000);
+}
+
+// App reinstall ke baad Cloudflare KV se saari Playlists + iTunes Covers wapas lana
+async function pullFromCloudVault() {
     try {
+        const res = await fetch(`${VAULT_URL}?t=${Date.now()}`);
+        if (!res.ok) return false;
+        const data = await res.json();
+
+        // 1. iTunes Stamps Restore
+        if (data.metaCache && typeof data.metaCache === 'object') {
+            itunesMetaVault = { ...data.metaCache, ...itunesMetaVault };
+            localStorage.setItem('itunes_meta_vault_v1', JSON.stringify(itunesMetaVault));
+        }
+
+        // 2. Playlists & Favourites Restore (Agar phone ka localStorage khali hai)
+        if (data.userLibrary && data.userLibrary.playlists) {
+            const localPlCount = Object.keys(userLibrary.playlists || {}).length;
+            const cloudPlCount = Object.keys(data.userLibrary.playlists || {}).length;
+
+            if (localPlCount === 0 && cloudPlCount > 0) {
+                userLibrary = {
+                    songs: data.userLibrary.songs || [],
+                    favourites: data.userLibrary.favourites || [],
+                    playlists: data.userLibrary.playlists || {},
+                    playlistThumbs: data.userLibrary.playlistThumbs || {},
+                    downloaded: userLibrary.downloaded || []
+                };
+                localStorage.setItem('userLibrary', JSON.stringify(userLibrary));
+                if (typeof showTempMessage === 'function') {
+                    showTempMessage(` Restored ${cloudPlCount} Playlists from Cloud!`);
+                }
+            }
+        }
+        return true;
+    } catch (e) {
+        console.warn("Vault pull failed:", e);
+        return false;
+    }
+}
+
+async function startCloudSync(forceRetryUnstamped = false) {
+    console.log("⚡️ Cloud Sync: Checking Vault & Cloudinary...");
+    try {
+        // Sabse pehle Cloudflare se purane iTunes covers aur playlists uthao
+        await pullFromCloudVault();
+
         const res = await fetch(`https://res.cloudinary.com/${CLOUD_ACC_NAME}/video/list/music.json?cb=${Date.now()}`);
         const data = await res.json();
         const resources = data.resources || [];
-        
-        window.cloudMusicCache = []; 
+
+        window.cloudMusicCache = [];
+        let newStampsCount = 0;
 
         for (let file of resources) {
             let rawName = file.public_id.split('/').pop();
-            
-            // 1. Suffix Cleaner: _shshue wagera saaf karne ke liye
-            let cleanName = rawName.replace(/_[a-z0-9]{6,8}$/i, '') 
-                            .replace(/_/g, ' ')
-                            .replace(/\b(320kbps|bayfub|p0lb2t|mp3|kbps|download)\b/gi, '')
-                            .trim();
+            let cleanName = rawName.replace(/_[a-z0-9]{6,8}$/i, '')
+                .replace(/_/g, ' ')
+                .replace(/\b(320kbps|bayfub|p0lb2t|mp3|kbps|download)\b/gi, '')
+                .trim();
 
-            // 2. 4-Word Deep Scan for Accuracy
-            const meta = await fetchMusicMeta(null, cleanName);
-            
-            const cloudEntry = {
-                name: meta.title || cleanName,
-                artist: meta.artist || "Cloud Drive",
-                img: meta.artwork || defaultImg,
-                url: `https://res.cloudinary.com/${CLOUD_ACC_NAME}/video/upload/v${file.version}/${file.public_id}.${file.format}`,
-                isCloudinary: true
-            };
+            const songUrl = `https://res.cloudinary.com/${CLOUD_ACC_NAME}/video/upload/v${file.version}/${file.public_id}.${file.format}`;
+            const vaultKey = file.public_id;
 
-            // 3. Cache mein dalo (Search Tray ke liye)
-            window.cloudMusicCache.push(cloudEntry);
+            // Check karo kya is gaane ka iTunes stamp pehle se Vault mein saved hai?
+            let meta = itunesMetaVault[vaultKey];
 
-            // 4. THE MAGIC: Playlist mein Inject karo (Auto-Play ke liye)
-            // 'some' check karta hai ki gaana pehle se list mein toh nahi hai (Duplicate handle)
-            if (!playlist.some(p => p.url === cloudEntry.url)) {
-                playlist.push(cloudEntry);
-            }
+            if (!meta || (forceRetryUnstamped && meta.artist === "Cloud Source")) {
+                // Sirf naye gaano ke liye iTunes call hogi (Zero IP Block!)
+                meta = await fetchMusicMeta(null, cleanName);
+
+                if (meta && meta.artist && meta.artist !== "Cloud Source") {
+                    itunesMetaVault[vaultKey] = meta;
+                    localStorage.setItem('itunes_meta_vault_v1', JSON.stringify(itunesMetaVault));
+                    newStampsCount++;
                 }
 
+                // 1.1 sec gap taaki Apple IP block na kare
+                await new Promise(r => setTimeout(r, 1100));
+            }
+
+            const cloudEntry = {
+                name: meta?.title || cleanName,
+                artist: meta?.artist || "Cloud Source",
+                img: meta?.artwork || defaultImg,
+                url: songUrl,
+                isCloudinary: true,
+                cloudId: vaultKey
+            };
+
+            window.cloudMusicCache.push(cloudEntry);
+
+            const existingIdx = playlist.findIndex(p => p.url === songUrl);
+            if (existingIdx === -1) {
+                playlist.push(cloudEntry);
+            } else {
+                // Bina delete kiye unstamped gaane ka naam/cover update kar do
+                playlist[existingIdx].name = cloudEntry.name;
+                playlist[existingIdx].artist = cloudEntry.artist;
+                playlist[existingIdx].img = cloudEntry.img;
+            }
+        }
+
         savePlaylistToDisk();
-        SongMindEngine.tagLibrary(playlist);
-        console.log("✅ Cloud Sync Complete! All songs are now in your Playlist.");
-        
-        // 5. UI Refresh: Taaki "All Songs" list mein gaane turant dikh jayein
-        renderPlaylist(); 
-        if(typeof renderHomeScreen === "function") renderHomeScreen();
+        if (newStampsCount > 0) pushToCloudVault(false);
 
-
+        if (typeof SongMindEngine !== "undefined") SongMindEngine.tagLibrary(playlist);
+        renderPlaylist();
+        if (typeof renderHomeScreen === "function") renderHomeScreen();
+        if (document.getElementById('library-screen')?.style.display === 'block') {
+            renderLibraryContent('playlists');
+        }
+        console.log("✅ Cloud Sync Complete!");
     } catch (e) {
         console.error("❌ Cloud Injection Error:", e);
     }
 }
+
 
 
 
@@ -739,7 +827,13 @@ let userLibrary = JSON.parse(localStorage.getItem('userLibrary')) || {
     playlistThumbs: {},
     downloaded: []   // ✅ STEP 1 added
 };
-function saveLibraryToDisk() { localStorage.setItem('userLibrary', JSON.stringify(userLibrary)); }
+function saveLibraryToDisk() {
+    localStorage.setItem('userLibrary', JSON.stringify(userLibrary));
+    if (typeof pushToCloudVault === 'function') {
+        pushToCloudVault(true);
+    }
+}
+
 
 let currentIndex = 0;
 let startY = 0;
@@ -1169,8 +1263,14 @@ function getSongKey(song) {
 
 function resolveSongIndex(entry) {
     if (typeof entry === 'number') return entry;
-    return playlist.findIndex(s => s && getSongKey(s) === entry);
+    let idx = playlist.findIndex(s => s && getSongKey(s) === entry);
+    if (idx === -1 && typeof entry === 'string' && entry.includes('/')) {
+        const tail = entry.split('/').pop();
+        idx = playlist.findIndex(s => s && s.url && s.url.endsWith(tail));
+    }
+    return idx;
 }
+
 
 function hasSongInList(list, songIndex) {
     if (!Array.isArray(list)) return false;
@@ -3168,31 +3268,29 @@ function renderCloudItem(song) {
 /* ============================================================ */
 
 /* ==========================================================================
-    SONG MIND AI v2 — FULL-LIST VERIFIER + NO-LYRICS BRAIN + LIVE QUEUE UI
+    SONG MIND AI — AUTONOMOUS HYBRID BRAIN (270+ WORDS + WEB AUTO-LEARNER)
    ========================================================================== */
 const SongMindEngine = (() => {
-  const CACHE_KEY = 'am_song_mind_tags_v5'; // v5: Fresh clean cache
-  const LEARNED_KEY = 'am_song_mind_learned_v5';
+  const CACHE_KEY = 'am_song_mind_tags_v1';
+  const LEARNED_KEY = 'am_song_mind_learned_v1';
 
   let tagCache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
   let learnedMemory = JSON.parse(localStorage.getItem(LEARNED_KEY) || '{}');
   let smartHistory = new Set();
-  let verifiedQueueIndices = [];
 
-  const SEMANTIC_CONCEPTS = {
+  const PRE_TRAINED = {
     Sad: [
       'sad', 'heartbreak', 'broken', 'tears', 'cry', 'crying', 'cried', 'pain', 'painful', 'alone', 'lonely',
       'loneliness', 'miss', 'missing', 'missed', 'hurt', 'hurting', 'grief', 'sorrow', 'regret', 'empty',
       'goodbye', 'farewell', 'separation', 'memories', 'betray', 'betrayal', 'cheat', 'cheated', 'unfaithful',
       'lies', 'liar', 'false', 'fade', 'faded', 'cold', 'scars', 'bleed', 'bleeding', 'leave', 'left', 'gone',
-      'hopeless', 'helpless', 'suffer', 'suffering', 'drown', 'darkness', 'shatter', 'melancholy', 'breakup',
-      'killing me softly', 'sataya', 'falani',
       'dard', 'aansu', 'ashq', 'rona', 'roya', 'tanhai', 'tanha', 'zakhm', 'zakhmi', 'khamoshi', 'alvida',
-      'adhura', 'adhoori', 'majboor', 'gum', 'gham', 'bichhad', 'judai', 'bewafa', 'dhokha', 'yaad',
-      'toota', 'toote', 'bhula', 'ruswa', 'tadap', 'intezaar', 'khatam', 'haar', 'thak', 'hanju', 'rusya',
-      'kalla', 'kalli', 'tutt', 'tutteya', 'chhad', 'chhadgi', 'todya', 'taras', 'chodgi', 'modgi', 'zehr',
-      'bairan', 'rog', 'vichoda', 'dukh', 'dukhi', 'pachtawa', 'ronde', 'bharam', 'dhokhebaaz',
-      'दर्द', 'आंसू', 'तन्हाई', 'जुदाई', 'बेवफा', 'धोखा', 'याद', 'रोया', 'अधूरा', 'बैरन', 'गम', 'तोड्या', 'जहर'
+      'adhura', 'adhoori', 'majboor', 'gum', 'gham', 'bichhad', 'judai', 'bewafa', 'dhokha', 'yaad', 'sataya',
+      'chaahunga', 'toota', 'toote', 'bhula', 'ruswa', 'tadap', 'intezaar', 'khatam', 'haar', 'thak',
+      'hanju', 'rusya', 'ghata', 'kalla', 'kalli', 'tutt', 'tutteya', 'chhad', 'chhadgi', 'todya', 'taras',
+      'chodgi', 'modgi', 'nishani', 'jhunti', 'kasam', 'zehr', 'zeher', 'pile', 'falani', 'bairan', 'marjani',
+      'rog', 'vichoda', 'dukh', 'dukhi', 'pachtawa', 'ronde', 'bharam', 'dhokhebaaz',
+      'दर्द', 'आंसू', 'तन्हाई', 'जुदाई', 'बेवफा', 'धोखा', 'याद', 'रोया', 'अधूरा', 'बैरन', 'गम', 'तोड्या', 'फलाणी', 'जहर', 'थक', 'खत्म'
     ],
     Love: [
       'love', 'loving', 'loved', 'romantic', 'romance', 'darling', 'sweetheart', 'soulmate', 'forever',
@@ -3204,18 +3302,16 @@ const SongMindEngine = (() => {
       'dhadkan', 'saans', 'ibadat', 'chand', 'chaand', 'sitara', 'dilbar', 'akhiyan', 'chann', 'sohniye',
       'sohna', 'mahiya', 'mahi', 'supna', 'laado', 'gori', 'chundadi', 'ranjha', 'heer', 'mutiyar',
       'phulkari', 'kangana', 'jhanjar', 'bhabhi', 'byah', 'diljani', 'sajjan', 'mehndi', 'sindoor',
-      'gulaab', 'gulab', 'vaaste', 'sahiba', 'seet lehar', 'apsara', 'kaali raat', 'ishq wala love', 'locha', 'ulfat', 'pukare',
-      'प्यार', 'इश्क़', 'इश्क', 'मोहब्बत', 'दिल', 'जान', 'सनम', 'सजना', 'लाडो', 'गोरी', 'नज़र', 'चाँद', 'ख्वाब'
+      'प्यार', 'इश्क़', 'इश्क', 'मोहब्बत', 'दिल', 'जान', 'सनम', 'सजना', 'लाडो', 'गोरी', 'नज़र', 'चाँद', 'ख्वाब', 'धड़कन'
     ],
     Party: [
       'party', 'dance', 'dancing', 'danced', 'club', 'clubbing', 'dj', 'remix', 'disco', 'drink', 'drinking',
       'drinks', 'alcohol', 'liquor', 'bottle', 'bottles', 'drunk', 'hangover', 'weekend', 'saturday', 'friday',
       'floor', 'dancefloor', 'celebrate', 'celebration', 'bass', 'groove', 'vibe', 'vibes', 'shots', 'champagne',
-      'whiskey', 'vodka', 'tequila', 'beer', 'cheers', 'lit', 'banger', 'rhythm', 'upbeat', 'item number',
+      'whiskey', 'vodka', 'tequila', 'beer', 'cheers', 'lit', 'banger', 'rhythm',
       'nach', 'naach', 'nachle', 'daaru', 'daru', 'peg', 'theka', 'sharab', 'sharaab', 'nasha', 'nashe',
       'speaker', 'thumka', 'chalti', 'kamariya', 'jawaani', 'latka', 'jhatka', 'masti', 'hungama', 'nakhra',
-      'mehfil', 'dhol', 'dholak', 'shor', 'dhamaal', 'patola', 'chikni', 'ghungroo', 'hookah', 'lehenga', 'ghagra',
-      'yimmy', 'tip tip barsa', 'lat lag', 'lift teri', 'buzz', 'radha', 'panihari', 'mithe tere bol', 'nangad',
+      'mehfil', 'dhol', 'dholak', 'shor', 'dhamaal', 'patola', 'chikni', 'ghungroo',
       'bhangra', 'patiala', 'nacch', 'gidha', 'giddha', 'lalkara', 'boli', 'boliyan', 'laung', 'botal', 'jashn',
       'नाच', 'दारू', 'शराब', 'नशा', 'मस्ती', 'जवानी', 'कमरिया', 'ठुमका', 'झटका', 'धमाल', 'महफिल', 'बोतल', 'जश्न'
     ],
@@ -3224,17 +3320,17 @@ const SongMindEngine = (() => {
       'weapon', 'weapons', 'gun', 'guns', 'rifle', 'bullet', 'bullets', 'car', 'cars', 'enemy', 'enemies',
       'haters', 'fear', 'feared', 'respect', 'attitude', 'swag', 'flex', 'hustle', 'grind', 'legend', 'legendary',
       'dominance', 'dominant', 'brotherhood', 'rules', 'ruler', 'outlaw', 'savage', 'beast', 'alpha', 'unstoppable',
-      'money', 'cash', 'millions', 'loyal', 'loyalty', 'blood', 'war', 'warrior', 'victory', 'champ', 'hip-hop', 'rap',
+      'money', 'cash', 'millions', 'loyal', 'loyalty', 'blood', 'war', 'warrior', 'victory', 'champ',
       'yaar', 'yaari', 'yaaran', 'beli', 'vairi', 'asla', 'aslaa', 'gaddi', 'gaddiyan', 'thar', 'fortuner',
       'shonk', 'rutba', 'anakh', 'mucch', 'kundi', 'pind', 'ghoda', 'karobaar', 'khauf', 'dabang', 'dabangg',
       'sarkar', 'jatt', 'jaat', 'jaatni', 'sher', 'badmash', 'badmashi', 'hooter', 'awara', 'system', 'systumm',
       'dunali', 'velly', 'raula', 'rob', 'rohb', 'kaafila', 'shikaar', 'kabze', 'choudhar', 'kalesh', 'bahmani',
       'avastha', 'tashan', 'aukad', 'aukaat', 'khatarnak', 'gunda', 'raj', 'raja', 'baap', 'sheran', 'zidd',
-      'sarpanch', 'financer', 'taalibaani', 'talibani', 'bandana', 'competition', 'thikane', 'lofar',
-      'khatole', 'over confidence', 'confidence', 'blender', 'bhagatt', 'bagdo', 'sheesha',
       'यार', 'यारी', 'असला', 'बदमाश', 'बदमाशी', 'चौधर', 'खौफ', 'सरकार', 'रुतबा', 'शेर', 'कब्जे', 'टशन', 'औकात', 'सिस्टम'
     ]
   };
+
+  const KNOWN_SET = new Set(Object.values(PRE_TRAINED).flat().map(w => w.toLowerCase()));
 
   function saveState() {
     localStorage.setItem(CACHE_KEY, JSON.stringify(tagCache));
@@ -3246,12 +3342,7 @@ const SongMindEngine = (() => {
     return `${(song.name || '').toLowerCase().trim()}__${(song.artist || '').toLowerCase().trim()}`;
   }
 
-  function hasWholeWord(text, word) {
-    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`\\b${escaped}\\b`, 'i').test(text);
-  }
-
-  async function fetchTimeout(url, ms = 4500) {
+  async function fetchTimeout(url, ms = 2200) {
     const ctrl = new AbortController();
     const id = setTimeout(() => ctrl.abort(), ms);
     try {
@@ -3267,172 +3358,43 @@ const SongMindEngine = (() => {
   function cleanNoise(txt) {
     if (!txt) return '';
     return txt
-      .replace(/<[^>]*>/g, ' ')
       .split(/\r?\n/)
-      .filter(l => !/play this beat|on the beat|music by|lyrics by|composed by|directed by|copyright|read more on last\.fm/i.test(l))
+      .filter(l => !/play this beat|on the beat|music by|lyrics by|composed by|directed by|copyright/i.test(l))
       .join(' ')
       .replace(/play this beat/gi, '')
       .trim();
   }
 
-  async function fetchInternetLyrics(title, artist) {
+  async function fetchFastLyrics(title, artist) {
     const cleanTitle = title.replace(/[’‘]/g, "'").replace(/\(.*?\)|\[.*?\]|- From.*$/gi, '').trim();
-    const tokens = artist.toLowerCase().split(/,|&|feat\.|ft\.|\|/i).map(x => x.trim()).filter(x => x.length >= 3 && x !== 'cloud source' && x !== 'unknown artist');
+    const tokens = artist.toLowerCase().split(/,|&|feat\.|ft\.|\|/i).map(x => x.trim()).filter(x => x.length >= 3);
     const primary = tokens[0] || '';
 
-    try {
-      const qUrl = primary
-        ? `https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(primary)}`
-        : `https://lrclib.net/api/search?q=${encodeURIComponent(cleanTitle)}`;
-      const r = await fetchTimeout(qUrl, 4500);
-      if (r.ok) {
-        const list = await r.json();
-        if (Array.isArray(list) && list.length > 0) {
-          const exact = list.find(x => (x.plainLyrics || x.syncedLyrics) && (tokens.length === 0 || tokens.some(tok => (x.artistName || '').toLowerCase().includes(tok))));
-          if (exact) return cleanNoise(exact.plainLyrics || exact.syncedLyrics).slice(0, 1800);
-        }
-      }
-    } catch (e) {}
+    const p1 = fetchTimeout(`https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(primary)}`)
+      .then(r => r.json())
+      .then(list => {
+        if (!Array.isArray(list)) return '';
+        const m = list.find(x => (x.plainLyrics || x.syncedLyrics) && tokens.some(tok => (x.artistName || '').toLowerCase().includes(tok)));
+        return m ? cleanNoise(m.plainLyrics || m.syncedLyrics).slice(0, 1500) : '';
+      }).catch(() => '');
 
-    if (primary) {
-      try {
-        const r2 = await fetchTimeout(`https://api.lyrics.ovh/v1/${encodeURIComponent(primary)}/${encodeURIComponent(cleanTitle)}`, 4000);
-        if (r2.ok) {
-          const d = await r2.json();
-          if (d?.lyrics) return cleanNoise(d.lyrics).slice(0, 1800);
-        }
-      } catch (e) {}
-    }
+    const p2 = fetchTimeout(`https://api.lyrics.ovh/v1/${encodeURIComponent(primary)}/${encodeURIComponent(cleanTitle)}`)
+      .then(r => r.ok ? r.json() : null)
+      .then(d => d?.lyrics ? cleanNoise(d.lyrics).slice(0, 1500) : '')
+      .catch(() => '');
 
-    return '';
+    const [r1, r2] = await Promise.all([p1, p2]);
+    return r1 || r2 || '';
   }
 
-  async function fetchITunesInternetMeta(title, artist) {
-    const cleanTitle = title.replace(/\(.*?\)|\[.*?\]/g, '').trim();
-    const primary = artist.toLowerCase().includes('cloud') ? '' : artist.split(/,|&|feat\.|ft\./i)[0].trim();
-    try {
-      const term = `${cleanTitle} ${primary}`.trim();
-      const res = await fetchTimeout(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&entity=song&country=IN&limit=3`, 4000);
-      if (res.ok) {
-        const data = await res.json();
-        const hit = data?.results?.[0];
-        if (hit) {
-          return `${hit.primaryGenreName || ''} ${hit.collectionName || ''} ${hit.artistName || ''}`;
-        }
-      }
-    } catch (e) {}
-    return '';
-  }
-
-  async function fetchLastFmInternetContext(title, artist) {
-    const key = typeof LASTFM_API_KEY !== 'undefined' ? LASTFM_API_KEY : '';
-    if (!key) return '';
-    const cleanTitle = title.replace(/\(.*?\)|\[.*?\]/g, '').trim();
-    const primary = artist.toLowerCase().includes('cloud') ? '' : artist.split(/,|&|feat\.|ft\./i)[0].trim();
-    if (!primary) return '';
-
-    let gathered = [];
-    try {
-      const [trackRes, artistTagRes] = await Promise.all([
-        fetchTimeout(`https://ws.audioscrobbler.com/2.0/?method=track.getInfo&api_key=${key}&artist=${encodeURIComponent(primary)}&track=${encodeURIComponent(cleanTitle)}&format=json`, 4000).then(r => r.json()).catch(() => null),
-        fetchTimeout(`https://ws.audioscrobbler.com/2.0/?method=artist.getTopTags&api_key=${key}&artist=${encodeURIComponent(primary)}&format=json`, 4000).then(r => r.json()).catch(() => null)
-      ]);
-
-      const trackTags = trackRes?.track?.toptags?.tag?.map(t => t.name) || [];
-      const trackWiki = trackRes?.track?.wiki?.summary || '';
-      const artistTags = artistTagRes?.toptags?.tag?.slice(0, 8).map(t => t.name) || [];
-
-      gathered.push(...trackTags, ...artistTags, cleanNoise(trackWiki));
-    } catch (e) {}
-
-    return gathered.join(' ').trim();
-  }
-
-  async function fetchWikipediaContext(title, artist) {
-    const cleanTitle = title.replace(/\(.*?\)|\[.*?\]/g, '').trim();
-    const primary = artist.toLowerCase().includes('cloud') ? '' : artist.split(/,|&|feat\.|ft\./i)[0].trim();
-    try {
-      const q = `${cleanTitle} ${primary} song`.trim();
-      const res = await fetchTimeout(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&utf8=&format=json&origin=*&srlimit=2`, 4000);
-      if (res.ok) {
-        const data = await res.json();
-        return (data?.query?.search || []).map(s => cleanNoise(s.snippet)).join(' ');
-      }
-    } catch (e) {}
-    return '';
-  }
-
-  async function translateToEnglish(text) {
-    if (!text || text.trim().length < 4) return '';
-    try {
-      const res = await fetchTimeout(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(text.slice(0, 900))}`, 4000);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data?.[0])) {
-          return data[0].map(s => s[0] || '').join(' ');
-        }
-      }
-    } catch (e) {}
-    return '';
-  }
-
-  // STRICT LANGUAGE DETECTOR (Whole-word matching only — no false substring matches!)
-  function detectLanguageStrict(song, internetBlob) {
-    const meta = `${song.name || ''} ${song.artist || ''}`.toLowerCase();
-    const full = `${meta} ${internetBlob}`.toLowerCase();
-
-    // 1. Known Bollywood Singers/Tracks (Highest certainty — never misclassify as Haryanvi)
-    const bollywoodArtists = [
-      'salim-sulaiman', 'salim sulaiman', 'benny dayal', 'shreya ghoshal', 'alka yagnik', 'udit narayan',
-      'vishal mishra', 'dhvani bhanushali', 'aditya rikhari', 'aastha gill', 'anu malik', 'neha kakkar',
-      'himesh reshammiya', 'lata mangeshkar', 'arijit singh', 'a.r rahman', 'ar rahman', 'shashwat sachdev',
-      'sonu nigam', 'atif aslam', 'pritam', 'badshah', 'jubin nautiyal', 'kk', 'mohit chauhan'
-    ];
-    if (bollywoodArtists.some(a => meta.includes(a))) return 'Bollywood';
-
-    // 2. Known Punjabi Artists (Whole-word check)
-    const punjabiArtists = [
-      'karan randhawa', 'karan aujla', 'sidhu moose', 'diljit dosanjh', 'ap dhillon', 'shubh',
-      'guru randhawa', 'gurnam bhullar', 'harrdy sandhu', 'mankirt aulakh', 'parmish verma',
-      'ammy virk', 'nimrat khaira', 'jordan sandhu', 'garry sandhu', 'sharry mann', 'babbu maan',
-      'jass manak', 'bohemia', 'yo yo honey singh'
-    ];
-    if (punjabiArtists.some(a => meta.includes(a))) return 'Punjabi';
-
-    // 3. Haryanvi Artists & Strict Whole-Word Markers (Removed dangerous 'ala' substring)
-    const hrArtists = [
-      'masoom sharma', 'billa sonipat', 'amanraj gill', 'bintu pabra', 'dhanda nyoliwala',
-      'khasa aala', 'gulzaar chhaniwala', 'sumit goswami', 'amit saini', 'raju punjabi',
-      'renuka panwar', 'shiva choudhary', 'manisha sharma', 'prem lata', 'mitta ror',
-      'raj mawar', 'pranjal dahiya', 'kp kundu', 'vikram sarkar', 'vijay varma', 'filmy & riyaazi', 'manish sonipat'
-    ];
-    if (hrArtists.some(a => meta.includes(a))) return 'Haryanvi';
-
-    const hrWords = ['haryanvi', 'haryana', 'tanne', 'manne', 'chhora', 'chhori', 'ghana', 'jaat', 'falani', 'laado', 'bairan', 'nimana', 'todya', 'chodgi', 'modgi', 'kalesh', 'avastha', 'sonipat', 'pabra', 'khatole', 'panihari', 'nangad', 'seet lehar', 'bagdo', 'bhagatt', 'thikane'];
-    const pbWords = ['punjabi', 'punjab', 'tenu', 'mainu', 'assi', 'tussi', 'vich', 'naal', 'kudi', 'mundeya', 'gabru', 'jatt', 'jatti', 'sohniye', 'akhiyan', 'hanju', 'pind', 'gallan', 'kinna', 'bhangra'];
-
-    const hrScore = hrWords.filter(w => hasWholeWord(full, w)).length;
-    const pbScore = pbWords.filter(w => hasWholeWord(full, w)).length;
-
-    if (hrScore > 0 && hrScore >= pbScore) return 'Haryanvi';
-    if (pbScore > 0) return 'Punjabi';
-
-    const hindiWords = ['bollywood', 'hindi', 'ishq', 'pyar', 'dil', 'jaan', 'yaar', 'dard', 'mohabbat', 'tere', 'kaho', 'ulfat', 'barsa', 'vaaste', 'sahiba', 'pukare'];
-    if (/[\u0900-\u097F]/.test(full) || hindiWords.some(w => hasWholeWord(full, w))) {
-      return 'Bollywood';
-    }
-    return 'English';
-  }
-
-  function evaluateMoodFromInternetData(song, internetBlob, language) {
-    const titleLow = (song.name || '').toLowerCase().replace(/[’‘]/g, "'");
-    const text = internetBlob.toLowerCase().replace(/[’‘]/g, "'");
+  function scoreText(title, combinedText) {
+    const text = combinedText.toLowerCase().replace(/[’‘]/g, "'");
     const scores = { Love: 0, Sad: 0, Party: 0, Aura: 0 };
 
     const rules = [
-      { rx: /\b(i'm done|im done|done with|had enough|tired of|sick of|give up|walk away|let go|move on|over you|exhausted|hopeless|heartbreak)\b/g, mood: 'Sad', pts: 18 },
-      { rx: /\b(not like|ain't like|never like|nothing like|different breed|my level)\b/g, mood: 'Aura', pts: 16 },
-      { rx: /\b(broke my heart|broken heart|todya dil|dil tod|fake love|no love|left me|false promise)\b/g, mood: 'Sad', pts: 16 }
+      { rx: /\b(i'm done|im done|done with|had enough|tired of|sick of|give up|walk away|let go|move on|over you|exhausted)\b/g, mood: 'Sad', pts: 15 },
+      { rx: /\b(not like|ain't like|never like|nothing like|different breed|my level)\b/g, mood: 'Aura', pts: 14 },
+      { rx: /\b(broke my heart|broken heart|todya dil|dil tod|fake love|no love|left me|false promise)\b/g, mood: 'Sad', pts: 14 }
     ];
 
     rules.forEach(r => {
@@ -3442,150 +3404,137 @@ const SongMindEngine = (() => {
       }
     });
 
-    Object.entries(SEMANTIC_CONCEPTS).forEach(([mood, list]) => {
+    Object.entries(PRE_TRAINED).forEach(([mood, list]) => {
       list.forEach(w => {
         if (/[\u0900-\u097F]/.test(w)) {
-          if (text.includes(w)) scores[mood] += 5;
+          if (text.includes(w)) scores[mood] += 4.5;
         } else {
-          const rx = new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g');
-          const m = text.match(rx);
-          if (m) {
-            const titleBonus = titleLow.includes(w) ? 12 : 0;
-            scores[mood] += Math.min(m.length, 6) * 2.5 + titleBonus;
-          }
+          const m = text.match(new RegExp(`\\b${w}\\b`, 'g'));
+          if (m) scores[mood] += Math.min(m.length, 5) * 2.4 + (title.toLowerCase().includes(w) ? 3.5 : 0);
         }
       });
     });
 
-    if (scores.Party >= 10 && scores.Love < 18) scores.Love = Math.round(scores.Love * 0.35);
-    if (scores.Sad >= 10 && scores.Love > 0) scores.Love = Math.round(scores.Love * 0.35);
+    Object.entries(learnedMemory).forEach(([word, meaning]) => {
+      if (text.includes(word)) {
+        Object.entries(PRE_TRAINED).forEach(([mood, list]) => {
+          if (list.some(k => meaning.includes(k))) scores[mood] += 3;
+        });
+      }
+    });
 
-    const maxScore = Math.max(...Object.values(scores));
-    if (maxScore <= 0) {
-      // Smart genre default instead of blindly returning Love
-      return language === 'Haryanvi' ? 'Aura' : 'Love';
+    if (scores.Sad >= 11 && scores.Love > 0) scores.Love = Math.round(scores.Love * 0.35);
+    return scores;
+  }
+
+  async function deepLearnFromWeb(title, artist, lyrics) {
+    const cleanTitle = title.replace(/[’‘]/g, "'").replace(/\(.*?\)|\[.*?\]|- From.*$/gi, '').trim();
+    const primary = artist.split(/,|&|feat\.|ft\./i)[0].trim();
+    let webSnippet = '';
+
+    try {
+      const q = `"${cleanTitle}" "${primary}" song lyrics meaning`;
+      const res = await fetchTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`)}`, 2500);
+      if (res.ok) {
+        const j = await res.json();
+        const doc = new DOMParser().parseFromString(j.contents || '', 'text/html');
+        webSnippet = Array.from(doc.querySelectorAll('.result__snippet')).map(e => e.textContent.trim()).slice(0, 3).join(' ');
+      }
+    } catch (e) {}
+
+    const blob = `${title} ${lyrics} ${webSnippet}`.trim();
+    let translated = '';
+    if (blob.length > 3) {
+      try {
+        const tRes = await fetchTimeout(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(blob.slice(0, 750))}`, 2200);
+        if (tRes.ok) {
+          const tData = await tRes.json();
+          if (Array.isArray(tData?.[0])) translated = tData[0].map(s => s[0] || '').join(' ');
+        }
+      } catch (e) {}
     }
+
+    const stop = new Set(['that', 'this', 'with', 'from', 'your', 'have', 'they', 'will', 'what', 'when', 'where', 'there', 'their', 'about', 'would', 'could', 'into', 'just', 'like', 'know', 'want', 'make', 'time', 'song', 'lyrics', 'official', 'video', 'music', 'feat', 'remix']);
+    const unknowns = blob.toLowerCase().replace(/[^a-z\u0900-\u097F\s]/g, ' ').split(/\s+/)
+      .filter(w => w.length >= 4 && !stop.has(w) && !KNOWN_SET.has(w) && !learnedMemory[w]);
+
+    const freq = {};
+    unknowns.forEach(w => { freq[w] = (freq[w] || 0) + 1; });
+    const top3 = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]);
+
+    for (const w of top3) {
+      try {
+        const wRes = await fetchTimeout(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(w)}`, 1800);
+        if (wRes.ok) {
+          const wData = await wRes.json();
+          const mean = (wData?.[0]?.[0]?.[0] || '').toLowerCase().trim();
+          if (mean && mean !== w) learnedMemory[w] = mean;
+        }
+      } catch (e) {}
+    }
+
+    return `${webSnippet} ${translated}`;
+  }
+
+  async function classifySong(song) {
+    if (!song) return { language: 'Bollywood', mood: 'Love' };
+    const key = makeKey(song);
+    if (tagCache[key]) {
+      song.aiLanguage = tagCache[key].language;
+      song.aiMood = tagCache[key].mood;
+      return tagCache[key];
+    }
+
+    const title = song.name || '';
+    const artist = song.artist || '';
+    const lyrics = await fetchFastLyrics(title, artist);
+    let fullText = `${title} ${artist} ${lyrics}`;
+    let scores = scoreText(title, fullText);
+
+    const sorted = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+    if (!(sorted[0][1] >= 7 && (sorted[0][1] - sorted[1][1]) >= 3)) {
+      const extra = await deepLearnFromWeb(title, artist, lyrics);
+      fullText += ` ${extra}`;
+      scores = scoreText(title, fullText);
+    }
+
+    const low = fullText.toLowerCase();
+    let language = 'Bollywood';
+    const hr = ['haryanvi', 'tanne', 'manne', 'chhora', 'chhori', 'ghana', 'bhola', 'jaat', 'falani', 'laado', 'bairan', 'nimana', 'aala', 'aali', 'todya', 'chodgi', 'modgi', 'kalesh', 'avastha', 'sonipat', 'pabra', 'masoom sharma', 'amanraj gill', 'bintu pabra'].filter(w => low.includes(w)).length;
+    const pb = ['punjabi', 'tenu', 'mainu', 'assi', 'tussi', 'vich', 'naal', 'kudi', 'mundeya', 'gabru', 'jatt', 'jatti', 'sohniye', 'akhiyan', 'hanju', 'pind', 'gallan', 'kinna', 'panu', 'aujla', 'bhullar', 'randhawa', 'dosanjh', 'jordan sandhu'].filter(w => low.includes(w)).length;
+
+    if (hr > 0 && hr >= pb) language = 'Haryanvi';
+    else if (pb > 0) language = 'Punjabi';
+    else if (!/[\u0900-\u097F]/.test(lyrics) && !['ishq', 'pyar', 'dil', 'jaan', 'yaar', 'dard', 'mohabbat', 'tere', 'kaho'].some(w => low.includes(w))) language = 'English';
 
     let mood = 'Love';
     let best = -999;
     ['Love', 'Sad', 'Party', 'Aura'].forEach(m => {
       if (scores[m] > best) { best = scores[m]; mood = m; }
     });
-    return mood;
-  }
 
-  async function classifySongViaInternet(song) {
-    if (!song) return { language: 'Bollywood', mood: 'Love', source: 'Default' };
-    const key = makeKey(song);
-
-    if (tagCache[key]) {
-      song.aiLanguage = tagCache[key].language;
-      song.aiMood = tagCache[key].mood;
-      song.aiSource = tagCache[key].source || 'Internet';
-      return tagCache[key];
-    }
-
-    const title = song.name || '';
-    const artist = song.artist || '';
-
-    const [lyrics, itunesMeta, lastFmMeta, wikiMeta] = await Promise.all([
-      fetchInternetLyrics(title, artist),
-      fetchITunesInternetMeta(title, artist),
-      fetchLastFmInternetContext(title, artist),
-      fetchWikipediaContext(title, artist)
-    ]);
-
-    const rawInternetData = `${itunesMeta} ${lastFmMeta} ${wikiMeta} ${lyrics}`.trim();
-    const translatedEnglish = await translateToEnglish(rawInternetData);
-
-    const fullKnowledge = `${title} ${artist} ${rawInternetData} ${translatedEnglish}`;
-    const language = detectLanguageStrict(song, fullKnowledge);
-    const mood = evaluateMoodFromInternetData(song, fullKnowledge, language);
-
-    const srcParts = [];
-    if (lyrics) srcParts.push('Lyrics');
-    if (itunesMeta) srcParts.push('iTunes');
-    if (lastFmMeta) srcParts.push('Last.fm');
-    if (wikiMeta) srcParts.push('Wiki');
-
-    const result = {
-      language,
-      mood,
-      source: srcParts.length > 0 ? srcParts.join('+') : 'Title'
-    };
-
-    song.aiLanguage = result.language;
-    song.aiMood = result.mood;
-    song.aiSource = result.source;
+    const result = { language, mood };
+    song.aiLanguage = language;
+    song.aiMood = mood;
     tagCache[key] = result;
     saveState();
     return result;
   }
 
-  function getCachedTagSync(song) {
-    if (!song) return { language: 'Bollywood', mood: 'Love', source: '...' };
+  function getCachedOrInstant(song) {
+    if (!song) return { language: 'Bollywood', mood: 'Love' };
+    if (song.aiLanguage && song.aiMood) return { language: song.aiLanguage, mood: song.aiMood };
     const cached = tagCache[makeKey(song)];
     if (cached) {
       song.aiLanguage = cached.language;
       song.aiMood = cached.mood;
-      song.aiSource = cached.source || 'Internet';
       return cached;
     }
-    if (song.aiLanguage && song.aiMood) {
-      return { language: song.aiLanguage, mood: song.aiMood, source: song.aiSource || 'Internet' };
-    }
-    const lang = detectLanguageStrict(song, '');
-    const mood = evaluateMoodFromInternetData(song, `${song.name || ''} ${song.artist || ''}`, lang);
-    return { language: lang, mood, source: 'Web' };
-  }
-
-  // STRICT LANGUAGE LOCK + DEDUPLICATION (Never mixes Haryanvi with Bollywood/English!)
-  function getVerifiedMatchingPool(currIdx, songsList) {
-    if (!Array.isArray(songsList) || songsList.length === 0) return [];
-    const currSong = songsList[currIdx];
-    const currMeta = getCachedTagSync(currSong);
-    const currTitleNorm = (currSong?.name || '').toLowerCase().trim();
-
-    const seenTitles = new Set([currTitleNorm]);
-    const allUnique = [];
-
-    for (let i = 0; i < songsList.length; i++) {
-      if (i === currIdx || !songsList[i]) continue;
-      const tNorm = (songsList[i].name || '').toLowerCase().trim();
-      if (seenTitles.has(tNorm)) continue; // Duplicate gaana queue mein nahi aayega
-      seenTitles.add(tNorm);
-      allUnique.push({ index: i, meta: getCachedTagSync(songsList[i]) });
-    }
-
-    // 1. Exact Match: Same Language + Same Mood
-    let pool = allUnique.filter(c => c.meta.language === currMeta.language && c.meta.mood === currMeta.mood);
-    // 2. Fallback: Same Language ONLY (Never break language lock!)
-    if (pool.length === 0) {
-      pool = allUnique.filter(c => c.meta.language === currMeta.language);
-    }
-    // 3. Last resort only if library has literally 1 song in that language
-    if (pool.length === 0) {
-      pool = allUnique;
-    }
-
-    return pool;
-  }
-
-  function rebuildVerifiedQueue(currIdx, songsList) {
-    const pool = getVerifiedMatchingPool(currIdx, songsList);
-    if (pool.length === 0) {
-      verifiedQueueIndices = [];
-      return [];
-    }
-
-    const unplayed = pool.filter(c => !smartHistory.has(c.index));
-    const alreadyPlayed = pool.filter(c => smartHistory.has(c.index));
-
-    const shuffle = arr => [...arr].sort(() => Math.random() - 0.5);
-    const ordered = [...shuffle(unplayed), ...shuffle(alreadyPlayed)];
-
-    verifiedQueueIndices = ordered.map(x => x.index);
-    return verifiedQueueIndices;
+    // Instant fallback from 270+ pre-trained words if background scan hasn't reached this song yet
+    const s = scoreText(song.name || '', `${song.name || ''} ${song.artist || ''}`);
+    let mood = 'Love', best = -999;
+    ['Love', 'Sad', 'Party', 'Aura'].forEach(m => { if (s[m] > best) { best = s[m]; mood = m; } });
+    return { language: 'Bollywood', mood };
   }
 
   return {
@@ -3595,174 +3544,68 @@ const SongMindEngine = (() => {
       const worker = async () => {
         while (cursor < songsArray.length) {
           const i = cursor++;
-          await classifySongViaInternet(songsArray[i]);
-          if (typeof currentIndex === 'number' && cursor % 4 === 0) {
-            rebuildVerifiedQueue(currentIndex, songsArray);
-            renderSmartQueueUI();
-          }
+          await classifySong(songsArray[i]);
         }
       };
-      await Promise.all([worker(), worker(), worker(), worker()]);
-      if (typeof currentIndex === 'number') {
-        rebuildVerifiedQueue(currentIndex, songsArray);
-        renderSmartQueueUI();
-      }
+      await Promise.all([worker(), worker(), worker()]);
+      console.log(` SongMind AI: ${songsArray.length} songs tagged & cached.`);
     },
 
     async ensureTag(song) {
-      const res = await classifySongViaInternet(song);
-      if (typeof currentIndex === 'number' && Array.isArray(playlist)) {
-        rebuildVerifiedQueue(currentIndex, playlist);
-        renderSmartQueueUI();
-      }
-      return res;
-    },
-
-    getTagSync(song) {
-      return getCachedTagSync(song);
+      return await classifySong(song);
     },
 
     resetHistory(idx) {
       smartHistory.clear();
       if (typeof idx === 'number') smartHistory.add(idx);
-      if (Array.isArray(playlist)) rebuildVerifiedQueue(idx || 0, playlist);
-    },
-
-    getFullUpNextQueue(currIdx, songsList) {
-      if (verifiedQueueIndices.length === 0) {
-        rebuildVerifiedQueue(currIdx, songsList);
-      }
-      return verifiedQueueIndices;
     },
 
     getNextSmartIndex(currIdx, songsList) {
       if (!Array.isArray(songsList) || songsList.length <= 1) return 0;
       smartHistory.add(currIdx);
 
-      const fullPool = getVerifiedMatchingPool(currIdx, songsList);
-      let unplayed = fullPool.filter(c => !smartHistory.has(c.index));
+      const currSong = songsList[currIdx];
+      const currMeta = getCachedOrInstant(currSong);
+      const currArtists = (currSong.artist || '').toLowerCase().split(/,|&|feat\.|ft\./i).map(a => a.trim()).filter(a => a.length > 2);
 
+      const candidates = [];
+      for (let i = 0; i < songsList.length; i++) {
+        if (i === currIdx || !songsList[i]) continue;
+        candidates.push({ index: i, meta: getCachedOrInstant(songsList[i]) });
+      }
+
+      // 1. Same Language + Same Mood (e.g. Haryanvi Aura -> Haryanvi Aura)
+      let pool = candidates.filter(c => c.meta.language === currMeta.language && c.meta.mood === currMeta.mood);
+      // 2. Fallback: Same Mood across languages
+      if (pool.length === 0) pool = candidates.filter(c => c.meta.mood === currMeta.mood);
+      // 3. Fallback: Same Language
+      if (pool.length === 0) pool = candidates.filter(c => c.meta.language === currMeta.language);
+      if (pool.length === 0) pool = candidates;
+
+      // Unplayed filter
+      let unplayed = pool.filter(c => !smartHistory.has(c.index));
       if (unplayed.length === 0) {
-        fullPool.forEach(c => smartHistory.delete(c.index));
-        unplayed = fullPool;
+        pool.forEach(c => smartHistory.delete(c.index));
+        unplayed = pool;
       }
 
-      let nextIdx = verifiedQueueIndices.find(idx => unplayed.some(u => u.index === idx));
-      if (nextIdx === undefined) {
-        const picked = unplayed[Math.floor(Math.random() * unplayed.length)];
-        nextIdx = picked.index;
-      }
+      // Priority to same artist
+      const scored = unplayed.map(c => {
+        let pts = 10;
+        const candArtists = (songsList[c.index].artist || '').toLowerCase().split(/,|&|feat\.|ft\./i).map(a => a.trim());
+        if (currArtists.some(a => candArtists.includes(a))) pts += 35;
+        return { index: c.index, pts };
+      });
 
-      smartHistory.add(nextIdx);
-      rebuildVerifiedQueue(nextIdx, songsList);
-      renderSmartQueueUI();
-      return nextIdx;
+      scored.sort((a, b) => b.pts - a.pts);
+      const top = scored.slice(0, Math.min(5, scored.length));
+      const picked = top[Math.floor(Math.random() * top.length)];
+
+      smartHistory.add(picked.index);
+      return picked.index;
     }
   };
 })();
-
-
-
-/* ==========================================================================
-    LIVE "UP NEXT" QUEUE DRAWER (Puri Verified List Dekhne Ke Liye)
-   ========================================================================== */
-function openSmartQueueDrawer() {
-  let drawer = document.getElementById('smart-queue-drawer');
-  if (!drawer) {
-    drawer = document.createElement('div');
-    drawer.id = 'smart-queue-drawer';
-    drawer.style.cssText = `
-      position: fixed;
-      inset: 0;
-      background: rgba(10, 10, 14, 0.94);
-      backdrop-filter: blur(28px);
-      -webkit-backdrop-filter: blur(28px);
-      z-index: 2147483646;
-      display: flex;
-      flex-direction: column;
-      padding: 54px 18px 28px 18px;
-      color: white;
-      overflow: hidden;
-    `;
-    document.body.appendChild(drawer);
-  }
-  drawer.style.display = 'flex';
-  renderSmartQueueUI();
-}
-
-function closeSmartQueueDrawer() {
-  const drawer = document.getElementById('smart-queue-drawer');
-  if (drawer) drawer.style.display = 'none';
-}
-
-function renderSmartQueueUI() {
-  const drawer = document.getElementById('smart-queue-drawer');
-  if (!drawer || drawer.style.display === 'none') return;
-
-  const currSong = playlist[currentIndex] || {};
-  const currMeta = SongMindEngine.getTagSync(currSong);
-  const queueIndices = SongMindEngine.getFullUpNextQueue(currentIndex, playlist);
-  const moodEmoji = { Love: '❤️', Sad: '💔', Party: '🪩', Aura: '🔥' };
-
-  const rowsHTML = queueIndices.map((idx, pos) => {
-    const s = playlist[idx];
-    if (!s) return '';
-    const meta = SongMindEngine.getTagSync(s);
-    return `
-      <div onclick="closeSmartQueueDrawer(); loadSong(${idx}); if(audio) audio.play(); if(typeof updatePlayIcons==='function') updatePlayIcons(true);" style="
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 10px 12px;
-        background: rgba(255,255,255,0.06);
-        border: 1px solid rgba(255,255,255,0.1);
-        border-radius: 14px;
-        margin-bottom: 9px;
-        cursor: pointer;
-      ">
-        <span style="font-size: 12px; color: #8e8e93; width: 20px; font-weight: 700;">${pos + 1}</span>
-        <img src="${s.img || defaultImg}" style="width: 44px; height: 44px; border-radius: 8px; object-fit: cover; flex-shrink: 0;">
-        <div style="flex: 1; min-width: 0;">
-          <div style="font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${s.name}</div>
-          <div style="font-size: 11.5px; color: #8e8e93; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">${s.artist}</div>
-        </div>
-        <span style="font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 8px; background: rgba(255,255,255,0.12); white-space: nowrap;">
-          ${meta.language} • ${moodEmoji[meta.mood] || ''} ${meta.mood}
-        </span>
-      </div>
-    `;
-  }).join('');
-
-  drawer.innerHTML = `
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
-      <div>
-        <h2 style="font-size: 22px; font-weight: 800; margin: 0;">Up Next Queue</h2>
-        <p style="font-size: 12px; color: #30d158; margin-top: 3px;">
-          Verified ${queueIndices.length} Matching Songs (${currMeta.language} • ${moodEmoji[currMeta.mood] || ''} ${currMeta.mood})
-        </p>
-      </div>
-      <button onclick="closeSmartQueueDrawer()" style="background: rgba(255,255,255,0.14); border: none; color: white; width: 36px; height: 36px; border-radius: 50%; font-size: 16px; cursor: pointer;">
-        <i class="fas fa-times"></i>
-      </button>
-    </div>
-
-    <div style="background: rgba(29, 185, 84, 0.14); border: 1px solid rgba(29, 185, 84, 0.35); border-radius: 14px; padding: 10px 12px; margin-bottom: 14px; display: flex; align-items: center; gap: 10px;">
-      <img src="${currSong.img || defaultImg}" style="width: 42px; height: 42px; border-radius: 8px; object-fit: cover;">
-      <div style="flex: 1; min-width: 0;">
-        <div style="font-size: 10.5px; color: #30d158; font-weight: 700; text-transform: uppercase;">Now Playing</div>
-        <div style="font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${currSong.name || ''}</div>
-      </div>
-      <span style="font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 8px; background: rgba(0,0,0,0.4);">
-        ${currMeta.language} • ${moodEmoji[currMeta.mood] || ''} ${currMeta.mood}
-      </span>
-    </div>
-
-    <div style="flex: 1; overflow-y: auto; padding-bottom: 30px;">
-      ${rowsHTML || '<p style="text-align:center; color:#8e8e93; padding:40px;">No matching songs in queue</p>'}
-    </div>
-  `;
-}
-
 
 /* =================  PLAYER MODE POPUP (STRAIGHT / PLAYLIST) ================= */
 let playerQueueMode = localStorage.getItem('player_queue_mode') || 'straight';
@@ -4038,13 +3881,6 @@ const isSmart = playerQueueMode === 'smart';
             </div>
             ${isSmart ? '<i class="fas fa-check" style="color: #1DB954; font-size: 14px;"></i>' : ''}
         </div>
-              <div id="mode-opt-queue" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: #64d2ff; font-size: 14.5px; font-weight: 600; cursor: pointer; border-top: 0.5px solid rgba(255,255,255,0.16);">
-          <div style="display: flex; align-items: center; gap: 10px;">
-              <i class="fas fa-list-ol" style="width: 16px;"></i>
-              <span>Up Next Queue</span>
-          </div>
-          <i class="fas fa-chevron-right" style="font-size: 12px; opacity: 0.7;"></i>
-      </div>
     `;
 
     document.body.appendChild(popup);
@@ -4057,9 +3893,7 @@ const isSmart = playerQueueMode === 'smart';
     document.getElementById('mode-opt-straight').onclick = () => setPlayerQueueMode('straight');
     document.getElementById('mode-opt-playlist').onclick = () => setPlayerQueueMode('playlist');
     document.getElementById('mode-opt-smart').onclick = () => setPlayerQueueMode('smart');
-    document.getElementById('mode-opt-queue').onclick = () => { closePlayerModePopup(); openSmartQueueDrawer(); };
 }
-
 
 
 
