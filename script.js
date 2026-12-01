@@ -693,61 +693,72 @@ async function playNextSmart(nextSmartMeta) {
     MASTER METADATA ENGINE (STRICT 4-WORD DEEP SCAN)
    ============================================================ */
 
+/* ============================================================
+    MASTER METADATA ENGINE (INDIA STORE + SMART RETRY SCAN)
+   ============================================================ */
+
 async function fetchMusicMeta(id, query) {
     try {
-        // 1. ADVANCED CLEANER: Cloudinary suffix aur underscores ko saaf karna
+        // 1. ADVANCED CLEANER
         let baseClean = query
-            .replace(/(_[a-z0-9]{5,8})$/i, '') //  Removes Cloudinary _shshue suffix
-            .replace(/_/g, ' ')               // Underscore to Space
-            .replace(/[()\[\]\-:_]/g, ' ')     // Extra symbols hatao
-            .replace(/\b(320kbps|mp3|kbps|download|full|video|song)\b/gi, '') // Junk words hatao
+            .replace(/(_[a-z0-9]{5,8})$/i, '')
+            .replace(/_/g, ' ')
+            .replace(/[()\[\]\-:_]/g, ' ')
+            .replace(/\b(320kbps|128kbps|mp3|kbps|download|full|video|audio|official|song|haryanvi|punjabi|new|latest|2024|2025|2026)\b/gi, '')
+            .replace(/\s+/g, ' ')
             .trim();
 
-        // 2. STRICT 4-WORD EXTRACTION: 
-        // Accuracy ke liye hum strictly pehle 4 words hi bhejenge (VIBE GURU RANDHAWA etc.)
-        let wordsArray = baseClean.split(/\s+/).filter(word => word.length > 0);
-        let cleanQuery = wordsArray.slice(0, 4).join(' '); 
-        
-        //  DEBUG: Console mein dekho kya search ho raha hai
-        console.log("🔍 iTunes Deep Scan Mode:", cleanQuery);
+        let wordsArray = baseClean.split(/\s+/).filter(w => w.length > 0);
 
-        // 3. iTUNES API: High priority search
-        const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(cleanQuery)}&entity=song&limit=1`);
-        const data = await res.json();
-        
-        // Default settings (Agar iTunes par kuch na mile)
+        // 2. DO SMART QUERIES BANAO (Pehle 4 words, fail ho toh pehle 2-3 words)
+        const queriesToTry = [wordsArray.slice(0, 4).join(' ')];
+        if (wordsArray.length > 2) {
+            const shorter = wordsArray.slice(0, 2).join(' ');
+            if (!queriesToTry.includes(shorter)) queriesToTry.push(shorter);
+        }
+
         let songInfo = {
-            title: baseClean, // Kachra saaf karne ke baad wala query name
+            title: baseClean || query,
             artist: "Cloud Source",
             artwork: defaultImg
         };
 
-        if (data.results && data.results.length > 0) {
-            const track = data.results[0];
-            songInfo = {
-                title: track.trackName,
-                artist: track.artistName,
-                // HQ Art: 1000x1000 pixels (Bilkul tere chhote project jaisa)
-                artwork: track.artworkUrl100.replace('100x100bb.jpg', '1000x1000bb.jpg')
-            };
+        // 3. APPLE MUSIC INDIA STORE SEARCH (&country=in)
+        for (const q of queriesToTry) {
+            if (!q) continue;
+            console.log("🔍 Apple Music India Scan:", q);
+
+            const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&country=in&entity=song&limit=3`);
+            const data = await res.json();
+
+            if (data.results && data.results.length > 0) {
+                // Best match chuno jiska trackName query se match kare
+                const firstWord = wordsArray[0]?.toLowerCase() || '';
+                const track = data.results.find(t => t.trackName.toLowerCase().includes(firstWord)) || data.results[0];
+
+                songInfo = {
+                    title: track.trackName,
+                    artist: track.artistName,
+                    artwork: track.artworkUrl100.replace('100x100bb.jpg', '1000x1000bb.jpg')
+                };
+                break; // Match milte hi loop rok do
+            }
         }
 
         // 4. SMART ACTION: Play vs Sync
         if (id) {
-            // Agar ID hai (Drive/Picker), toh turant bajao
             loadAndPlayDriveSong(id, songInfo);
         } else {
-            // Agar ID nahi hai (Sync/Results), toh metadata return karo
             return songInfo;
         }
 
     } catch (error) {
         console.error("Master Meta Error:", error);
-        // Error fallback
-        if (id) loadAndPlayDriveSong(id, {title: query, artist: "Cloud Source", artwork: defaultImg});
+        if (id) loadAndPlayDriveSong(id, { title: query, artist: "Cloud Source", artwork: defaultImg });
         return { title: query, artist: "Cloud Source", artwork: defaultImg };
     }
 }
+
 
 
 
