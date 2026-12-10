@@ -568,10 +568,25 @@ async function fetchYouTubeBrainSuggestions(song) {
         if (cleaned.length >= 6) break;
     }
 
-    ytUpNextQueue = cleaned;
+        ytUpNextQueue = cleaned;
     ytUpNextLoading = false;
-    console.log(` YouTube Brain queued ${ytUpNextQueue.length} Up Next songs:`, ytUpNextQueue.map(x => x.title));
+    console.log(` Smart Shuffle (YT Brain) queued ${ytUpNextQueue.length} songs:`, ytUpNextQueue.map(x => x.title));
+
+    if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+
+    // Background mein top 5 songs ki cover art & 320k stream pre-load karo
+    Promise.allSettled(ytUpNextQueue.slice(0, 5).map(async (item) => {
+        const matches = await searchJioSaavnTracks(item.query, 1);
+        if (matches[0]) {
+            item.resolvedTrack = matches[0];
+            item.img = matches[0].img;
+            item.artist = matches[0].artist || item.artist;
+        }
+    })).then(() => {
+        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+    });
 }
+
 
 async function playNextFromYouTubeBrain() {
     const currentSong = playlist[currentIndex];
@@ -584,7 +599,10 @@ async function playNextFromYouTubeBrain() {
         if (typeof showTempMessage === 'function') {
             showTempMessage(` YT Brain → JioSaavn: ${nextItem.title}`);
         }
-        const matches = await searchJioSaavnTracks(nextItem.query, 3);
+                const picked = nextItem.resolvedTrack
+            || (await searchJioSaavnTracks(nextItem.query, 3))[0]
+            || (await searchAudiusTracks(nextItem.query, 2))[0];
+
         const picked = matches[0] || (await searchAudiusTracks(nextItem.query, 2))[0];
         if (picked) {
             let existingIdx = playlist.findIndex(p => p && p.url === picked.url);
@@ -1188,9 +1206,11 @@ SongMindEngine.ensureTag(s);
         audio.play().then(() => updatePlayIcons(true)).catch(() => updatePlayIcons(false));
 
         // Agar YT Brain mode active hai toh background mein YouTube se Up Next fetch karo
-        if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'ytbrain') {
+                if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart') {
             fetchYouTubeBrainSuggestions(s);
         }
+        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+
 
         // Next song sequence
         audio.onended = () => nextSong();
@@ -3966,24 +3986,15 @@ function getActivePlaylistIndices() {
 }
 
 window.nextSong = async function() {
-    if (playerQueueMode === 'ytbrain' && playlist.length > 0) {
+    if (playerQueueMode === 'smart' && playlist.length > 0) {
         const played = await playNextFromYouTubeBrain();
         if (played) return;
-    }
-
-    if (playerQueueMode === 'smart' && playlist.length > 0) {
-        currentIndex = SongMindEngine.getNextSmartIndex(currentIndex, playlist);
-        loadSong(currentIndex);
-        if (audio) audio.play();
-        if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
-        return;
     }
 
     if (playerQueueMode === 'playlist') {
         const plIndices = getActivePlaylistIndices();
         if (plIndices.length > 0) {
             playlistPlayedTracker.add(currentIndex);
-
             const unplayedPool = plIndices.filter(idx => !playlistPlayedTracker.has(idx));
 
             if (unplayedPool.length === 0) {
@@ -3998,7 +4009,6 @@ window.nextSong = async function() {
                 }
             } else {
                 let nextIdx = -1;
-
                 if (isPlaylistShuffled) {
                     nextIdx = unplayedPool[Math.floor(Math.random() * unplayedPool.length)];
                 } else {
@@ -4068,31 +4078,23 @@ function findPlayerModeButton() {
     if (prevEl) {
         const prevBtn = prevEl.closest('button, div[onclick]') || prevEl;
         const leftBtn = prevBtn ? prevBtn.previousElementSibling : null;
-        if (leftBtn && !leftBtn.closest('#library-screen')) {
+        if (leftBtn && !leftBtn.closest('#library-screen') && leftBtn.id !== 'am-bottom-queue-btn') {
             return leftBtn;
         }
     }
-
     const byId = document.getElementById('shuffle-btn') || document.getElementById('mode-btn');
     if (byId && !byId.closest('#library-screen')) return byId;
-
     return null;
 }
 
 function updatePlayerModeButtonUI(btn) {
     if (!btn) return;
     const icon = btn.tagName === 'I' ? btn : btn.querySelector('i');
-    if (playerQueueMode === 'ytbrain') {
+    if (playerQueueMode === 'smart') {
         btn.style.color = '#ff3b30';
         if (icon) {
-            icon.className = 'fab fa-youtube';
+            icon.className = 'fas fa-infinity';
             icon.style.color = '#ff3b30';
-        }
-    } else if (playerQueueMode === 'smart') {
-        btn.style.color = '#1DB954';
-        if (icon) {
-            icon.className = 'fas fa-random';
-            icon.style.color = '#1DB954';
         }
     } else if (playerQueueMode === 'playlist') {
         btn.style.color = '#ff3b30';
@@ -4107,6 +4109,11 @@ function updatePlayerModeButtonUI(btn) {
             icon.style.color = '#ffffff';
         }
     }
+
+    const infBadge = document.getElementById('am-queue-infinity-badge');
+    if (infBadge) {
+        infBadge.style.display = playerQueueMode === 'smart' ? 'inline-block' : 'none';
+    }
 }
 
 function setPlayerQueueMode(mode) {
@@ -4116,12 +4123,10 @@ function setPlayerQueueMode(mode) {
 
     const btn = findPlayerModeButton();
     updatePlayerModeButtonUI(btn);
-    if (mode === 'ytbrain') {
+
+    if (mode === 'smart') {
         if (playlist[currentIndex]) fetchYouTubeBrainSuggestions(playlist[currentIndex]);
-        if (typeof showTempMessage === 'function') showTempMessage(` YT Brain Radio: Auto JioSaavn Queue`);
-    } else if (mode === 'smart') {
-        SongMindEngine.resetHistory(currentIndex);
-        if (typeof showTempMessage === 'function') showTempMessage(` Smart Shuffle: AI Mood & Vibe`);
+        if (typeof showTempMessage === 'function') showTempMessage(` Smart Shuffle: AutoPlaying similar music`);
     } else if (mode === 'playlist') {
         resetPlaylistCycle(true);
         const plIndices = getActivePlaylistIndices();
@@ -4134,6 +4139,8 @@ function setPlayerQueueMode(mode) {
         playlistPlayedTracker.clear();
         if (typeof showTempMessage === 'function') showTempMessage(` Straight Mode`);
     }
+
+    if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
 }
 
 function closePlayerModePopup() {
@@ -4165,12 +4172,10 @@ function openPlayerModePopup(btn) {
         bottom: ${bottomPos}px;
         left: ${leftPos}px;
         width: 195px;
-        background: linear-gradient(145deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.04) 100%);
+        background: linear-gradient(145deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.05) 100%);
         backdrop-filter: blur(22px) saturate(185%);
         -webkit-backdrop-filter: blur(22px) saturate(185%);
         border: 1px solid rgba(255,255,255,0.28);
-        border-bottom-color: rgba(255,255,255,0.1);
-        border-right-color: rgba(255,255,255,0.1);
         border-radius: 22px;
         box-shadow: 0 20px 45px rgba(0,0,0,0.65), inset 0 1px 1px rgba(255,255,255,0.35);
         z-index: 2147483647;
@@ -4184,7 +4189,6 @@ function openPlayerModePopup(btn) {
     const isStraight = playerQueueMode === 'straight';
     const isPlaylist = playerQueueMode === 'playlist';
     const isSmart = playerQueueMode === 'smart';
-    const isYtBrain = playerQueueMode === 'ytbrain';
 
     popup.innerHTML = `
         <div id="mode-opt-straight" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isStraight ? '700' : '500'}; cursor: pointer; border-bottom: 0.5px solid rgba(255,255,255,0.16);">
@@ -4203,17 +4207,10 @@ function openPlayerModePopup(btn) {
         </div>
         <div id="mode-opt-smart" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isSmart ? '700' : '500'}; cursor: pointer; border-top: 0.5px solid rgba(255,255,255,0.16);">
             <div style="display: flex; align-items: center; gap: 10px;">
-                <i class="fas fa-random" style="width: 16px; color: #1DB954;"></i>
+                <i class="fas fa-infinity" style="width: 16px; color: #ff3b30;"></i>
                 <span>Smart Shuffle</span>
             </div>
-            ${isSmart ? '<i class="fas fa-check" style="color: #1DB954; font-size: 14px;"></i>' : ''}
-        </div>
-        <div id="mode-opt-ytbrain" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isYtBrain ? '700' : '500'}; cursor: pointer; border-top: 0.5px solid rgba(255,255,255,0.16);">
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <i class="fab fa-youtube" style="width: 16px; color: #ff3b30;"></i>
-                <span>YT Brain Radio</span>
-            </div>
-            ${isYtBrain ? '<i class="fas fa-check" style="color: #ff3b30; font-size: 14px;"></i>' : ''}
+            ${isSmart ? '<i class="fas fa-check" style="color: #ff3b30; font-size: 14px;"></i>' : ''}
         </div>
     `;
 
@@ -4227,11 +4224,236 @@ function openPlayerModePopup(btn) {
     document.getElementById('mode-opt-straight').onclick = () => setPlayerQueueMode('straight');
     document.getElementById('mode-opt-playlist').onclick = () => setPlayerQueueMode('playlist');
     document.getElementById('mode-opt-smart').onclick = () => setPlayerQueueMode('smart');
-    document.getElementById('mode-opt-ytbrain').onclick = () => setPlayerQueueMode('ytbrain');
 }
 
+/* ============================================================================
+    APPLE MUSIC BOTTOM-RIGHT QUEUE ICON & "CONTINUE PLAYING" SHEET
+   ============================================================================ */
+function ensureAppleBottomQueueButton() {
+    const pScreen = document.getElementById('player-screen');
+    if (!pScreen || document.getElementById('am-bottom-queue-btn')) return;
 
+    const btn = document.createElement('div');
+    btn.id = 'am-bottom-queue-btn';
+    btn.onclick = (e) => {
+        e.stopPropagation();
+        toggleAppleQueueDrawer();
+    };
+    btn.style.cssText = `
+        position: absolute;
+        bottom: calc(env(safe-area-inset-bottom, 16px) + 18px);
+        right: 26px;
+        width: 40px;
+        height: 40px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: rgba(255,255,255,0.85);
+        cursor: pointer;
+        z-index: 90;
+    `;
+    btn.innerHTML = `
+        <div style="position: relative; display: flex; align-items: center; justify-content: center;">
+            <i class="fas fa-list-ul" style="font-size: 19px;"></i>
+            <span id="am-queue-infinity-badge" style="display: ${playerQueueMode === 'smart' ? 'inline-block' : 'none'}; position: absolute; top: -8px; right: -10px; font-size: 11px; font-weight: 800; color: #ffffff;">∞</span>
+        </div>
+    `;
+    pScreen.appendChild(btn);
+}
 
+function toggleAppleQueueDrawer() {
+    let drawer = document.getElementById('am-queue-drawer');
+    if (drawer && drawer.dataset.open === 'true') {
+        closeAppleQueueDrawer();
+        return;
+    }
+    openAppleQueueDrawer();
+}
+
+function openAppleQueueDrawer() {
+    let drawer = document.getElementById('am-queue-drawer');
+    if (!drawer) {
+        drawer = document.createElement('div');
+        drawer.id = 'am-queue-drawer';
+        drawer.onclick = (e) => e.stopPropagation();
+        const pScreen = document.getElementById('player-screen') || document.body;
+        pScreen.appendChild(drawer);
+    }
+
+    if (playerQueueMode === 'smart' && ytUpNextQueue.length === 0 && playlist[currentIndex]) {
+        fetchYouTubeBrainSuggestions(playlist[currentIndex]);
+    }
+
+    drawer.dataset.open = 'true';
+    drawer.style.cssText = `
+        position: fixed;
+        inset: 0;
+        background: rgba(18, 18, 22, 0.88);
+        backdrop-filter: blur(38px) saturate(190%);
+        -webkit-backdrop-filter: blur(38px) saturate(190%);
+        z-index: 2147483646;
+        display: flex;
+        flex-direction: column;
+        padding: calc(env(safe-area-inset-top, 16px) + 14px) 22px calc(env(safe-area-inset-bottom, 16px) + 22px) 22px;
+        color: white;
+        opacity: 0;
+        transform: translateY(24px);
+        transition: opacity 0.28s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    `;
+
+    renderAppleQueueDrawer();
+
+    requestAnimationFrame(() => {
+        drawer.style.opacity = '1';
+        drawer.style.transform = 'translateY(0)';
+    });
+}
+
+function closeAppleQueueDrawer() {
+    const drawer = document.getElementById('am-queue-drawer');
+    if (!drawer) return;
+    drawer.dataset.open = 'false';
+    drawer.style.opacity = '0';
+    drawer.style.transform = 'translateY(24px)';
+    setTimeout(() => drawer.remove(), 260);
+}
+
+async function playQueueDrawerItem(type, index) {
+    if (type === 'yt') {
+        const item = ytUpNextQueue[index];
+        if (!item) return;
+        ytUpNextQueue.splice(index, 1);
+        if (typeof showTempMessage === 'function') showTempMessage(` Playing: ${item.title}`);
+        const picked = item.resolvedTrack
+            || (await searchJioSaavnTracks(item.query, 3))[0]
+            || (await searchAudiusTracks(item.query, 2))[0];
+        if (picked) {
+            let existingIdx = playlist.findIndex(p => p && p.url === picked.url);
+            if (existingIdx === -1) {
+                playlist.push(picked);
+                existingIdx = playlist.length - 1;
+                savePlaylistToDisk();
+                renderPlaylist();
+            }
+            currentIndex = existingIdx;
+            loadSong(currentIndex);
+            renderAppleQueueDrawer();
+        }
+    } else if (type === 'lib') {
+        currentIndex = index;
+        loadSong(currentIndex);
+        renderAppleQueueDrawer();
+    }
+}
+
+function renderAppleQueueDrawer() {
+    const drawer = document.getElementById('am-queue-drawer');
+    if (!drawer || drawer.dataset.open !== 'true') return;
+
+    const curr = playlist[currentIndex] || { name: 'Not Playing', artist: '', img: defaultImg };
+    const isSmart = playerQueueMode === 'smart';
+    const isPlaylist = playerQueueMode === 'playlist';
+
+    let upcomingHTML = '';
+    if (isSmart) {
+        if (ytUpNextQueue.length === 0) {
+            upcomingHTML = `<div style="padding: 40px 10px; text-align: center; color: rgba(255,255,255,0.5); font-size: 14px;"> Smart Shuffle is finding similar songs...</div>`;
+        } else {
+            upcomingHTML = ytUpNextQueue.map((item, idx) => `
+                <div onclick="playQueueDrawerItem('yt', ${idx})" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 0; border-bottom: 0.5px solid rgba(255,255,255,0.08); cursor: pointer;">
+                    <div style="display: flex; align-items: center; gap: 13px; min-width: 0; flex: 1;">
+                        <img src="${item.img || defaultImg}" style="width: 48px; height: 48px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: #222;">
+                        <div style="min-width: 0; flex: 1;">
+                            <div style="font-size: 15px; font-weight: 600; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${item.title}</div>
+                            <div style="font-size: 13px; color: rgba(255,255,255,0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">${item.artist || 'Smart Shuffle • JioSaavn'}</div>
+                        </div>
+                    </div>
+                    <i class="fas fa-bars" style="color: rgba(255,255,255,0.3); font-size: 14px; padding-left: 12px;"></i>
+                </div>
+            `).join('');
+        }
+    } else {
+        let nextIndices = [];
+        if (isPlaylist) {
+            const plIndices = getActivePlaylistIndices();
+            const pos = plIndices.indexOf(currentIndex);
+            if (pos !== -1) {
+                for (let step = 1; step < plIndices.length; step++) {
+                    nextIndices.push(plIndices[(pos + step) % plIndices.length]);
+                }
+            }
+        } else {
+            for (let step = 1; step <= Math.min(12, playlist.length - 1); step++) {
+                nextIndices.push((currentIndex + step) % playlist.length);
+            }
+        }
+
+        upcomingHTML = nextIndices.slice(0, 12).map(idx => {
+            const s = playlist[idx];
+            if (!s) return '';
+            return `
+                <div onclick="playQueueDrawerItem('lib', ${idx})" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 0; border-bottom: 0.5px solid rgba(255,255,255,0.08); cursor: pointer;">
+                    <div style="display: flex; align-items: center; gap: 13px; min-width: 0; flex: 1;">
+                        <img src="${s.img || defaultImg}" style="width: 48px; height: 48px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: #222;">
+                        <div style="min-width: 0; flex: 1;">
+                            <div style="font-size: 15px; font-weight: 600; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${s.name}</div>
+                            <div style="font-size: 13px; color: rgba(255,255,255,0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">${s.artist}</div>
+                        </div>
+                    </div>
+                    <i class="fas fa-bars" style="color: rgba(255,255,255,0.3); font-size: 14px; padding-left: 12px;"></i>
+                </div>
+            `;
+        }).join('');
+    }
+
+    const subtitle = isSmart
+        ? 'AutoPlaying similar music'
+        : (isPlaylist && activeLockedPlaylist ? `Playing from ${activeLockedPlaylist}` : 'Playing from Library');
+
+    drawer.innerHTML = `
+        <!-- Top Grabber Bar -->
+        <div onclick="closeAppleQueueDrawer()" style="width: 40px; height: 5px; border-radius: 99px; background: rgba(255,255,255,0.35); margin: 0 auto 18px auto; cursor: pointer;"></div>
+
+        <!-- Mini Now Playing Header (Apple Music Style) -->
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px;">
+            <div style="display: flex; align-items: center; gap: 13px; min-width: 0; flex: 1;">
+                <img src="${curr.img || defaultImg}" style="width: 56px; height: 56px; border-radius: 10px; object-fit: cover; box-shadow: 0 8px 20px rgba(0,0,0,0.45); flex-shrink: 0;">
+                <div style="min-width: 0; flex: 1;">
+                    <div style="font-size: 16px; font-weight: 700; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${curr.name}</div>
+                    <div style="font-size: 14px; color: rgba(255,255,255,0.68); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">${curr.artist}</div>
+                </div>
+            </div>
+            <button onclick="closeAppleQueueDrawer()" style="width: 34px; height: 34px; border-radius: 50%; border: none; background: rgba(255,255,255,0.14); color: white; display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;">
+                <i class="fas fa-times" style="font-size: 14px;"></i>
+            </button>
+        </div>
+
+        <!-- Apple Music Mode Pills Row (Straight / Playlist / Smart Shuffle ∞) -->
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 20px;">
+            <button onclick="setPlayerQueueMode('straight')" style="height: 38px; border-radius: 19px; border: none; background: ${playerQueueMode === 'straight' ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${playerQueueMode === 'straight' ? '#111' : '#fff'}; font-size: 13px; font-weight: 700; cursor: pointer;">
+                Straight
+            </button>
+            <button onclick="setPlayerQueueMode('playlist')" style="height: 38px; border-radius: 19px; border: none; background: ${playerQueueMode === 'playlist' ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${playerQueueMode === 'playlist' ? '#111' : '#fff'}; font-size: 13px; font-weight: 700; cursor: pointer;">
+                Playlist
+            </button>
+            <button onclick="setPlayerQueueMode('smart')" style="height: 38px; border-radius: 19px; border: none; background: ${isSmart ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${isSmart ? '#111' : '#fff'}; font-size: 15px; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer;">
+                <span>∞</span><span style="font-size: 11px;">Smart</span>
+            </button>
+        </div>
+
+        <!-- Continue Playing Heading -->
+        <div style="margin-bottom: 8px;">
+            <div style="font-size: 17px; font-weight: 700; color: #ffffff;">Continue Playing</div>
+            <div style="font-size: 13px; color: rgba(255,255,255,0.6); margin-top: 2px;">${subtitle}</div>
+        </div>
+
+        <!-- Scrollable Up Next Track List -->
+        <div style="flex: 1; overflow-y: auto; padding-bottom: 20px;">
+            ${upcomingHTML}
+        </div>
+    `;
+}
 
 document.addEventListener('click', (e) => {
     const modeBtn = findPlayerModeButton();
@@ -4249,6 +4471,7 @@ document.addEventListener('click', (e) => {
 }, true);
 
 setInterval(() => {
+    ensureAppleBottomQueueButton();
     const btn = findPlayerModeButton();
     if (btn && !btn.closest('#library-screen') && !btn.dataset.modeStyled) {
         btn.dataset.modeStyled = 'true';
@@ -4256,6 +4479,7 @@ setInterval(() => {
         updatePlayerModeButtonUI(btn);
     }
 }, 500);
+
 
 
 
