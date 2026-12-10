@@ -1209,10 +1209,17 @@ SongMindEngine.ensureTag(s);
         audio.play().then(() => updatePlayIcons(true)).catch(() => updatePlayIcons(false));
 
         // Agar YT Brain mode active hai toh background mein YouTube se Up Next fetch karo
-                if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart') {
-            fetchYouTubeBrainSuggestions(s);
+                        if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart') {
+            if (window.__playingFromSmartQueue) {
+                window.__playingFromSmartQueue = false; // Queue se chala hai, list overwrite mat karo!
+            } else {
+                ytUpNextQueue = [];
+                lastYtSeedTitle = '';
+                fetchYouTubeBrainSuggestions(s);
+            }
         }
         if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+
 
 
         // Next song sequence
@@ -4339,16 +4346,18 @@ async function playQueueDrawerItem(type, index) {
                 savePlaylistToDisk();
                 renderPlaylist();
             }
-            currentIndex = existingIdx;
+                        currentIndex = existingIdx;
+            window.__playingFromSmartQueue = true;
             loadSong(currentIndex);
             renderAppleQueueDrawer();
         }
     } else if (type === 'lib') {
         currentIndex = index;
+        window.__playingFromSmartQueue = true;
         loadSong(currentIndex);
         renderAppleQueueDrawer();
     }
-}
+
 
 function renderAppleQueueDrawer() {
     const drawer = document.getElementById('am-queue-drawer');
