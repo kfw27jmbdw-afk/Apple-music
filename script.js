@@ -4351,13 +4351,13 @@ async function playQueueDrawerItem(type, index) {
             loadSong(currentIndex);
             renderAppleQueueDrawer();
         }
-    } else if (type === 'lib') {
+        } else if (type === 'lib') {
         currentIndex = index;
         window.__playingFromSmartQueue = true;
         loadSong(currentIndex);
         renderAppleQueueDrawer();
     }
-
+}
 
 function renderAppleQueueDrawer() {
     const drawer = document.getElementById('am-queue-drawer');
