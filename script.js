@@ -596,14 +596,16 @@ async function playNextFromYouTubeBrain() {
 
     while (ytUpNextQueue.length > 0) {
         const nextItem = ytUpNextQueue.shift();
+        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+
         if (typeof showTempMessage === 'function') {
-            showTempMessage(` YT Brain → JioSaavn: ${nextItem.title}`);
+            showTempMessage(` Smart Shuffle → JioSaavn: ${nextItem.title}`);
         }
-                const picked = nextItem.resolvedTrack
+
+        const picked = nextItem.resolvedTrack
             || (await searchJioSaavnTracks(nextItem.query, 3))[0]
             || (await searchAudiusTracks(nextItem.query, 2))[0];
 
-        const picked = matches[0] || (await searchAudiusTracks(nextItem.query, 2))[0];
         if (picked) {
             let existingIdx = playlist.findIndex(p => p && p.url === picked.url);
             if (existingIdx === -1) {
@@ -619,6 +621,7 @@ async function playNextFromYouTubeBrain() {
     }
     return false;
 }
+
 
 
 
