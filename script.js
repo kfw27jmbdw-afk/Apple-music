@@ -345,153 +345,263 @@ async function startCloudSync(forceRetryUnstamped = false) {
 
 
 
-async function handleHybridSearch() {
-    const rawQuery = document.getElementById('app-search-input').value.trim();
-    const tray = document.getElementById('global-search-results');
-    
-    if (!rawQuery || rawQuery.length < 1) {
-        tray.style.display = 'none';
-        const subNavs = document.querySelectorAll('.library-sub-nav');
-        subNavs.forEach(nav => nav.style.setProperty('display', 'flex', 'important'));
-        return;
-    }
-
-    // 1. FULL PAGE TRAY SETUP
-    tray.style.cssText = `
-        display: block !important;
-        position: fixed !important;
-        top: 0 !important; left: 0 !important;
-        width: 100vw !important; height: 100vh !important;
-        background: #000 !important;
-        z-index: 10000 !important;
-        overflow-y: auto !important;
-        padding: 20px 0 160px 0 !important;
-    `;
-
-    // 2. DYNAMIC HEADER INJECTION
-    // Hum yahan "Search results for..." wala header pehle hi daal rahe hain
-    tray.innerHTML = `
-        <div style="padding: 60px 20px 20px 20px;">
-            <p style="color: #8e8e93; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 5px;">Search results for</p>
-            <h1 style="color: white; font-size: 28px; font-weight: 800; margin: 0; letter-spacing: -1px;">"${rawQuery}"</h1>
-        </div>
-        <div id="search-items-container">
-            <div style="padding:20px; text-align:center; color:#8e8e93; font-size:13px;"> Searching...</div>
-        </div>
-    `;
-
-    const resultsContainer = document.getElementById('search-items-container');
-    const subNavs = document.querySelectorAll('.library-sub-nav');
-    subNavs.forEach(nav => nav.style.setProperty('display', 'none', 'important'));
-
-    try {
-        let seenNames = new Set();
-        let matchesFound = false;
-        let queryLower = rawQuery.toLowerCase();
-
-        // SEARCH LOGIC
-        const cloudMatches = (window.cloudMusicCache || []).filter(s => 
-            s.name.toLowerCase().includes(queryLower) || (s.artist && s.artist.toLowerCase().includes(queryLower))
-        );
-        
-        resultsContainer.innerHTML = ''; // Loading hatao
-
-        // RENDER CLOUD
-        cloudMatches.forEach(song => {
-            renderSearchRow(song.name, song.artist, song.img, song, 'cloudinary', resultsContainer);
-            seenNames.add(song.name.toLowerCase());
-            matchesFound = true;
-        });
-
-        // DRIVE SEARCH (If applicable)
-        if (typeof gapi !== 'undefined' && gapi.client.drive && accessToken) {
-            const driveRes = await gapi.client.drive.files.list({
-                'q': `'${DRIVE_FOLDER_ID}' in parents and name contains '${rawQuery}' and trashed = false`,
-                'fields': 'files(id, name)', 'pageSize': 5
-            });
-            for (const file of (driveRes.result.files || [])) {
-                let clean = file.name.replace(/\.[^/.]+$/, "");
-                if(!seenNames.has(clean.toLowerCase())) {
-                    const meta = await fetchMusicMeta(null, clean);
-                    renderSearchRow(meta.title || clean, "Google Drive", meta.artwork || defaultImg, file.id, 'drive', resultsContainer);
-                    matchesFound = true;
-                }
-            }
-        }
-
-        if (!matchesFound) {
-            resultsContainer.innerHTML = `<p style="text-align:center; padding:40px; color:#666; font-size:14px;">No results for "${rawQuery}"</p>`;
-        }
-    } catch (err) { console.error(err); }
-}
-
-
-//  UI RENDERER (Clean Row Style)
-function renderSearchRow(title, artist, img, data, type, target) {
-    const div = document.createElement('div');
-    div.className = 'song-item'; 
-    // Margin aur Padding Library se match karne ke liye
-    div.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; width: 100%; box-sizing: border-box;";
-    
-    let action, badge, indexForMenu;
-    if (type === 'cloudinary') {
-        action = `playSelectedCloudSong(${JSON.stringify(data).replace(/"/g, '&quot;')})`;
-        badge = '☁️ Cloud';
-        indexForMenu = 0; 
-    } else if (type === 'drive') {
-        action = `fetchMusicMeta('${data}', '${title.replace(/'/g, "\\'")}')`;
-        badge = '📁 Drive';
-        indexForMenu = data;
-    } else {
-        badge = '💿 Library';
-        action = `loadSong(${data}); maximizePlayer();`;
-        indexForMenu = data;
-    }
-
-        div.innerHTML = `
-        <div class="song-info-container" onclick="${action}" style="display: flex !important; align-items: center !important; flex: 1 !important; padding: 0px 10px !important; cursor: pointer;">
-            <img src="${img}" style="width: 48px !important; height: 48px !important; border-radius: 6px !important; object-fit: cover !important; flex-shrink: 0 !important;">
-            
-            <div style="margin-left: 14px !important; display: flex !important; flex-direction: column !important; justify-content: center !important; overflow: hidden !important; flex: 1 !important;">
-                <h4 style="font-size: 15px !important; margin: 0 !important; color: white !important; white-space: nowrap !important; text-overflow: ellipsis !important; overflow: hidden !important; font-weight: 500 !important; line-height: 1.2 !important;">${title}</h4>
-                <p style="font-size: 12px !important; margin: 3px 0 0 !important; color: #8e8e93 !important; white-space: nowrap !important; text-overflow: ellipsis !important; overflow: hidden !important;">${badge} • ${artist}</p>
-            </div>
-        </div>
-
-        <div class="song-menu-btn" onclick="event.stopPropagation(); openSongMenu(event, ${indexForMenu})" style="padding: 10px 16px !important; display: flex !important; align-items: center !important; cursor: pointer;">
-            <i class="fas fa-ellipsis-v" style="color: #8e8e93 !important; font-size: 14px !important;"></i>
-        </div>
-    `;
-    target.appendChild(div);
-}
-
-
-// 4. CLOUD PLAYBACK HELPER: Search se Cloud gaana bajane ke liye
-function playSelectedCloudSong(song) {
-    // 1. Check karo agar ye pehle se hai
-    let existingIndex = playlist.findIndex(p => p.url === song.url);
-    
-    if (existingIndex === -1) {
-        // 2. Unshift ki jagah PUSH karo (Taki niche wale gaane na hilein)
-        playlist.push(song);
-        currentIndex = playlist.length - 1;
-    } else {
-        currentIndex = existingIndex;
-    }
-
-    savePlaylistToDisk();
-    renderPlaylist(); // UI Refresh zaroori hai
-    loadSong(currentIndex);
-    maximizePlayer();
-    
-    const tray = document.getElementById('global-search-results');
-    if(tray) tray.style.display = 'none';
-}
-
-
-
 // IMPORTANT: App load par sync start karo (Sirf ek baar rehna chahiye)
 window.addEventListener('load', startCloudSync);
+
+/* ============================================================================
+    HYBRID ONLINE ENGINE (JIOSAAVN 320KBPS + AUDIUS + YOUTUBE BRAIN)
+   ============================================================================ */
+const SAAVN_MIRRORS = [
+    'https://saavn.dev/api/search/songs',
+    'https://jiosavan-api-with-playlist.vercel.app/api/search/songs',
+    'https://saavn.sumit.co/api/search/songs'
+];
+
+const AUDIUS_MIRRORS = [
+    'https://discoveryprovider.audius.co',
+    'https://discoveryprovider2.audius.co'
+];
+
+const PIPED_YT_MIRRORS = [
+    'https://pipedapi.kavin.rocks',
+    'https://pipedapi.adminforge.de',
+    'https://api.piped.projectsegfau.lt'
+];
+
+const INVIDIOUS_YT_MIRRORS = [
+    'https://inv.nadeko.net',
+    'https://yt.artemislena.eu',
+    'https://invidious.nerdvpn.de'
+];
+
+let ytUpNextQueue = [];
+let ytUpNextLoading = false;
+let lastYtSeedTitle = '';
+
+async function fetchJsonWithTimeout(url, ms = 6000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+        const res = await fetch(url, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return await res.json();
+    } catch (e) {
+        clearTimeout(timer);
+        throw e;
+    }
+}
+
+function decodeEntitiesSafe(str) {
+    if (!str) return '';
+    const t = document.createElement('textarea');
+    t.innerHTML = str;
+    return t.value;
+}
+
+async function searchJioSaavnTracks(query, limit = 15) {
+    for (const base of SAAVN_MIRRORS) {
+        try {
+            const json = await fetchJsonWithTimeout(`${base}?query=${encodeURIComponent(query)}&limit=${limit}`, 6000);
+            const list = json?.data?.results || json?.results || [];
+            if (!Array.isArray(list) || list.length === 0) continue;
+
+            return list.map(item => {
+                const downloads = item.downloadUrl || [];
+                const bestAudio = downloads.find(d => d.quality === '320kbps')
+                    || downloads.find(d => d.quality === '160kbps')
+                    || downloads[downloads.length - 1];
+                const images = item.image || [];
+                const bestImg = images.find(i => i.quality === '500x500') || images[images.length - 1];
+                const artists = item.artists?.primary?.map(a => a.name).join(', ')
+                    || item.primaryArtists || 'JioSaavn Artist';
+
+                return {
+                    name: decodeEntitiesSafe(item.name || item.title || 'Untitled'),
+                    artist: decodeEntitiesSafe(artists),
+                    url: bestAudio?.url || bestAudio?.link || '',
+                    img: bestImg?.url || bestImg?.link || defaultImg,
+                    isHybrid: true,
+                    hybridSource: 'JioSaavn 320k',
+                    saavnId: item.id
+                };
+            }).filter(s => s.url);
+        } catch (e) {}
+    }
+    return [];
+}
+
+async function searchAudiusTracks(query, limit = 8) {
+    for (const node of AUDIUS_MIRRORS) {
+        try {
+            const json = await fetchJsonWithTimeout(`${node}/v1/tracks/search?query=${encodeURIComponent(query)}&limit=${limit}&app_name=AppleMusicPro`, 5500);
+            const list = json?.data || [];
+            if (!Array.isArray(list)) continue;
+
+            return list.map(t => ({
+                name: t.title || 'Untitled',
+                artist: t.user?.name || 'Audius Artist',
+                url: `${node}/v1/tracks/${t.id}/stream?app_name=AppleMusicPro`,
+                img: t.artwork?.['480x480'] || t.artwork?.['150x150'] || defaultImg,
+                isHybrid: true,
+                hybridSource: 'Audius'
+            }));
+        } catch (e) {}
+    }
+    return [];
+}
+
+function cleanYtTitleForSaavn(rawTitle, channel = '') {
+    if (!rawTitle) return null;
+    let cleaned = decodeEntitiesSafe(rawTitle)
+        .replace(/[\(\[\{](official\s*(music\s*)?video|official\s*audio|lyrical(\s*video)?|full\s*(video\s*)?song|4k|hd|8k|visualizer|live|remix|bass\s*boosted|slowed\s*\+?\s*reverb|audio|video|status|teaser|trailer|promo)[\)\]\}]/gi, '')
+        .replace(/\|.*$/g, '')
+        .replace(/\b(official\s*video|official\s*audio|full\s*song|lyrical\s*video|hd\s*video|4k\s*video)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    if (!cleaned || cleaned.length < 2) return null;
+
+    let artist = decodeEntitiesSafe(channel || '')
+        .replace(/\s*-\s*Topic$/i, '')
+        .replace(/\b(VEVO|Official|Music|Records|T-Series|Sony Music India|Zee Music Company|Speed Records|YRF)\b/gi, '')
+        .trim();
+
+    let title = cleaned;
+    if (cleaned.includes(' - ')) {
+        const parts = cleaned.split(' - ').map(p => p.trim()).filter(Boolean);
+        if (parts.length >= 2) {
+            if (!artist) artist = parts[0];
+            title = parts[1];
+        }
+    }
+
+    const searchTitle = title.replace(/\s*(ft\.|feat\.|featuring)\s+.*$/i, '').trim();
+    return {
+        title: searchTitle || cleaned,
+        artist: artist || '',
+        query: artist ? `${searchTitle} ${artist}` : searchTitle
+    };
+}
+
+async function fetchYouTubeBrainSuggestions(song) {
+    if (!song || ytUpNextLoading) return;
+    const seedKey = `${song.name}__${song.artist}`;
+    if (lastYtSeedTitle === seedKey && ytUpNextQueue.length > 0) return;
+
+    ytUpNextLoading = true;
+    lastYtSeedTitle = seedKey;
+    const searchQuery = `${song.name} ${song.artist} song`;
+    let rawList = [];
+
+    const ytKey = localStorage.getItem('yt_api_key') || '';
+    if (ytKey) {
+        try {
+            const ytRes = await fetchJsonWithTimeout(`https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=10&q=${encodeURIComponent(searchQuery)}&key=${encodeURIComponent(ytKey)}`, 5500);
+            rawList = (ytRes?.items || []).map(it => ({
+                title: it.snippet?.title || '',
+                channel: it.snippet?.channelTitle || ''
+            }));
+        } catch (e) {}
+    }
+
+    if (rawList.length === 0) {
+        for (const mirror of PIPED_YT_MIRRORS) {
+            try {
+                const sJson = await fetchJsonWithTimeout(`${mirror}/search?q=${encodeURIComponent(searchQuery)}&filter=music_songs`, 5000);
+                const first = (sJson?.items || []).find(i => i.url && i.url.includes('/watch?v='));
+                const vid = first?.url?.split('v=')[1]?.split('&')[0];
+                if (!vid) continue;
+                const stJson = await fetchJsonWithTimeout(`${mirror}/streams/${vid}`, 5000);
+                const rel = stJson?.relatedStreams || [];
+                if (rel.length > 0) {
+                    rawList = rel.slice(0, 12).map(r => ({ title: r.title || '', channel: r.uploaderName || '' }));
+                    break;
+                }
+            } catch (e) {}
+        }
+    }
+
+    if (rawList.length === 0) {
+        for (const mirror of INVIDIOUS_YT_MIRRORS) {
+            try {
+                const sList = await fetchJsonWithTimeout(`${mirror}/api/v1/search?q=${encodeURIComponent(searchQuery)}&type=video`, 5000);
+                const first = Array.isArray(sList) ? sList[0] : null;
+                if (!first?.videoId) continue;
+                const vMeta = await fetchJsonWithTimeout(`${mirror}/api/v1/videos/${first.videoId}`, 5000);
+                const recs = vMeta?.recommendedVideos || [];
+                if (recs.length > 0) {
+                    rawList = recs.slice(0, 12).map(r => ({ title: r.title || '', channel: r.author || '' }));
+                    break;
+                }
+            } catch (e) {}
+        }
+    }
+
+    if (rawList.length === 0 && song.saavnId) {
+        for (const base of SAAVN_MIRRORS) {
+            try {
+                const root = base.replace('/search/songs', '');
+                const sg = await fetchJsonWithTimeout(`${root}/songs/${song.saavnId}/suggestions?limit=10`, 5000);
+                if (Array.isArray(sg?.data) && sg.data.length > 0) {
+                    rawList = sg.data.map(it => ({
+                        title: it.name || it.title || '',
+                        channel: it.artists?.primary?.[0]?.name || song.artist
+                    }));
+                    break;
+                }
+            } catch (e) {}
+        }
+    }
+
+    const currNorm = (song.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const seen = new Set([currNorm]);
+    const cleaned = [];
+
+    for (const item of rawList) {
+        const parsed = cleanYtTitleForSaavn(item.title, item.channel);
+        if (!parsed) continue;
+        const norm = parsed.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        cleaned.push(parsed);
+        if (cleaned.length >= 6) break;
+    }
+
+    ytUpNextQueue = cleaned;
+    ytUpNextLoading = false;
+    console.log(` YouTube Brain queued ${ytUpNextQueue.length} Up Next songs:`, ytUpNextQueue.map(x => x.title));
+}
+
+async function playNextFromYouTubeBrain() {
+    const currentSong = playlist[currentIndex];
+    if (ytUpNextQueue.length === 0 && currentSong) {
+        await fetchYouTubeBrainSuggestions(currentSong);
+    }
+
+    while (ytUpNextQueue.length > 0) {
+        const nextItem = ytUpNextQueue.shift();
+        if (typeof showTempMessage === 'function') {
+            showTempMessage(` YT Brain → JioSaavn: ${nextItem.title}`);
+        }
+        const matches = await searchJioSaavnTracks(nextItem.query, 3);
+        const picked = matches[0] || (await searchAudiusTracks(nextItem.query, 2))[0];
+        if (picked) {
+            let existingIdx = playlist.findIndex(p => p && p.url === picked.url);
+            if (existingIdx === -1) {
+                playlist.push(picked);
+                existingIdx = playlist.length - 1;
+                savePlaylistToDisk();
+                renderPlaylist();
+            }
+            currentIndex = existingIdx;
+            loadSong(currentIndex);
+            return true;
+        }
+    }
+    return false;
+}
+
 
 
 
@@ -1073,12 +1183,18 @@ SongMindEngine.ensureTag(s);
             decodedURL = atob(base64String);
         }
 
-        audio.src = decodedURL;
+                audio.src = decodedURL;
         audio.load();
         audio.play().then(() => updatePlayIcons(true)).catch(() => updatePlayIcons(false));
-        
-        // Dropbox ke liye normal next song sequence
+
+        // Agar YT Brain mode active hai toh background mein YouTube se Up Next fetch karo
+        if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'ytbrain') {
+            fetchYouTubeBrainSuggestions(s);
+        }
+
+        // Next song sequence
         audio.onended = () => nextSong();
+
 
     } catch (e) {
         console.error("Playback Error:", e);
@@ -1994,26 +2110,23 @@ function openSearchStack() {
     }, 50);
 }
 
-/* ============================================================
-    COMBINED MASTER SEARCH ENGINE (UNIFIED & COMPLETE)
-   ============================================================ */
+// 1. UNIFIED HYBRID SEARCH LOGIC (Cloud + Drive + Live JioSaavn 320k + Audius)
+let hybridSearchSeq = 0;
 
-// 1. UNIFIED HYBRID SEARCH LOGIC
 async function handleHybridSearch() {
     const rawQuery = document.getElementById('app-search-input').value.trim();
     const tray = document.getElementById('global-search-results');
     const subNavs = document.querySelectorAll('.library-sub-nav');
+    const mySeq = ++hybridSearchSeq;
     
-    // Agar input khali kar diya user ne
     if (!rawQuery || rawQuery.length < 1) {
         if (tray) {
-            tray.innerHTML = '<div style="padding:100px 40px; text-align:center; color:#444; font-size:15px; font-weight:500;"> Search for your favorite music...</div>';
+            tray.innerHTML = '<div style="padding:100px 40px; text-align:center; color:#444; font-size:15px; font-weight:500;"> Search any song on JioSaavn, Audius & Cloud...</div>';
         }
         subNavs.forEach(nav => nav.style.setProperty('display', 'flex', 'important'));
         return;
     }
 
-    // Full Immersion Tray Setup
     tray.style.cssText = `
         display: block !important;
         position: fixed !important;
@@ -2025,68 +2138,70 @@ async function handleHybridSearch() {
         padding: 20px 0 160px 0 !important;
     `;
 
-    // Dynamic Header Injection
     tray.innerHTML = `
-        <div style="padding: 60px 20px 20px 20px;">
-            <p style="color: #8e8e93; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 5px;">Search results for</p>
+        <div style="padding: 60px 20px 14px 20px;">
+            <p style="color: #8e8e93; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 5px;">Hybrid Search results for</p>
             <h1 style="color: white; font-size: 28px; font-weight: 800; margin: 0; letter-spacing: -1px;">"${rawQuery}"</h1>
         </div>
-        <div id="search-items-container">
-            <div style="padding:20px; text-align:center; color:#8e8e93; font-size:13px;"> Searching...</div>
+        <div id="search-items-container"></div>
+        <div id="hybrid-online-container">
+            <div style="padding:24px; text-align:center; color:#8e8e93; font-size:13px;"> Fetching JioSaavn 320kbps & Audius...</div>
         </div>
     `;
 
     const resultsContainer = document.getElementById('search-items-container');
+    const onlineContainer = document.getElementById('hybrid-online-container');
     subNavs.forEach(nav => nav.style.setProperty('display', 'none', 'important'));
 
-    try {
-        let seenNames = new Set();
-        let matchesFound = false;
-        let queryLower = rawQuery.toLowerCase();
+    let seenNames = new Set();
+    let localMatchesFound = false;
+    let queryLower = rawQuery.toLowerCase();
 
-        // 1. Search Cloud Cache (Cloudinary)
-        const cloudMatches = (window.cloudMusicCache || []).filter(s => 
-            s.name.toLowerCase().includes(queryLower) || (s.artist && s.artist.toLowerCase().includes(queryLower))
-        );
-        
-        resultsContainer.innerHTML = ''; // Loading placeholder hatao
-
-        cloudMatches.forEach(song => {
-            renderSearchRow(song.name, song.artist, song.img, song, 'cloudinary', resultsContainer);
-            seenNames.add(song.name.toLowerCase());
-            matchesFound = true;
-        });
-
-        // 2. Search Google Drive
-        if (typeof gapi !== 'undefined' && gapi.client.drive && accessToken) {
-            try {
-                const driveRes = await gapi.client.drive.files.list({
-                    'q': `'${DRIVE_FOLDER_ID}' in parents and name contains '${rawQuery}' and trashed = false`,
-                    'fields': 'files(id, name)', 
-                    'pageSize': 6
-                });
-                for (const file of (driveRes.result.files || [])) {
-                    let clean = file.name.replace(/\.[^/.]+$/, "");
-                    if (!seenNames.has(clean.toLowerCase())) {
-                        const meta = await fetchMusicMeta(null, clean);
-                        renderSearchRow(meta.title || clean, "Google Drive", meta.artwork || defaultImg, file.id, 'drive', resultsContainer);
-                        seenNames.add(clean.toLowerCase());
-                        matchesFound = true;
-                    }
-                }
-            } catch (driveErr) {
-                console.error("Drive Search Error:", driveErr);
+    // 1. Pehle Tere Local / Playlist / Cloud Cache Gaane Dikhao
+    playlist.forEach((song, idx) => {
+        if (!song) return;
+        if ((song.name && song.name.toLowerCase().includes(queryLower)) ||
+            (song.artist && song.artist.toLowerCase().includes(queryLower))) {
+            const key = `${song.name.toLowerCase()}__${(song.artist || '').toLowerCase()}`;
+            if (!seenNames.has(key)) {
+                renderSearchRow(song.name, song.artist || 'Library', song.img || defaultImg, idx, 'library', resultsContainer);
+                seenNames.add(key);
+                localMatchesFound = true;
             }
         }
+    });
 
-        // Empty state
-        if (!matchesFound) {
-            resultsContainer.innerHTML = `<div style="text-align:center; padding:100px 40px; color:#666; font-size:14px;">No results for "${rawQuery}"</div>`;
+    // 2. Phir Live JioSaavn (320kbps) + Audius Results Laao
+    try {
+        const [saavnList, audiusList] = await Promise.all([
+            searchJioSaavnTracks(rawQuery, 15),
+            searchAudiusTracks(rawQuery, 6)
+        ]);
+
+        if (mySeq !== hybridSearchSeq) return;
+        onlineContainer.innerHTML = '';
+
+        const combinedOnline = [...saavnList, ...audiusList];
+        let onlineCount = 0;
+
+        combinedOnline.forEach(song => {
+            const key = `${song.name.toLowerCase()}__${(song.artist || '').toLowerCase()}`;
+            if (!seenNames.has(key)) {
+                renderSearchRow(song.name, song.artist, song.img, song, 'cloudinary', onlineContainer);
+                seenNames.add(key);
+                onlineCount++;
+            }
+        });
+
+        if (!localMatchesFound && onlineCount === 0) {
+            onlineContainer.innerHTML = `<div style="text-align:center; padding:80px 40px; color:#666; font-size:14px;">No results for "${rawQuery}"</div>`;
         }
     } catch (err) {
         console.error("Hybrid Search Error:", err);
+        if (onlineContainer) onlineContainer.innerHTML = '';
     }
 }
+
 
 // 2. SEARCH ROW RENDERER
 function renderSearchRow(title, artist, img, data, type, target) {
@@ -3850,7 +3965,12 @@ function getActivePlaylistIndices() {
     return [];
 }
 
-window.nextSong = function() {
+window.nextSong = async function() {
+    if (playerQueueMode === 'ytbrain' && playlist.length > 0) {
+        const played = await playNextFromYouTubeBrain();
+        if (played) return;
+    }
+
     if (playerQueueMode === 'smart' && playlist.length > 0) {
         currentIndex = SongMindEngine.getNextSmartIndex(currentIndex, playlist);
         loadSong(currentIndex);
@@ -3943,29 +4063,6 @@ window.prevSong = function() {
     }
 };
 
-
-window.prevSong = function() {
-    if (playerQueueMode === 'playlist') {
-        const plIndices = getActivePlaylistIndices();
-        if (plIndices.length > 0) {
-            const pos = plIndices.indexOf(currentIndex);
-            const prevPos = (pos <= 0) ? plIndices.length - 1 : pos - 1;
-            currentIndex = plIndices[prevPos];
-            playlistPlayedTracker.add(currentIndex);
-            loadSong(currentIndex);
-            if (audio) audio.play();
-            if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
-            return;
-        }
-    }
-    if (playlist.length > 0) {
-        currentIndex = (currentIndex - 1 + playlist.length) % playlist.length;
-        loadSong(currentIndex);
-        if (audio) audio.play();
-        if (typeof updatePlayIcons === 'function') updatePlayIcons(true);
-    }
-};
-
 function findPlayerModeButton() {
     const prevEl = document.querySelector('[onclick*="prevSong"], .fa-step-backward, .fa-backward-step');
     if (prevEl) {
@@ -3985,15 +4082,19 @@ function findPlayerModeButton() {
 function updatePlayerModeButtonUI(btn) {
     if (!btn) return;
     const icon = btn.tagName === 'I' ? btn : btn.querySelector('i');
-        if (playerQueueMode === 'smart') {
+    if (playerQueueMode === 'ytbrain') {
+        btn.style.color = '#ff3b30';
+        if (icon) {
+            icon.className = 'fab fa-youtube';
+            icon.style.color = '#ff3b30';
+        }
+    } else if (playerQueueMode === 'smart') {
         btn.style.color = '#1DB954';
         if (icon) {
             icon.className = 'fas fa-random';
             icon.style.color = '#1DB954';
         }
-    } else 
-
-    if (playerQueueMode === 'playlist') {
+    } else if (playerQueueMode === 'playlist') {
         btn.style.color = '#ff3b30';
         if (icon) {
             icon.className = 'fas fa-list-ul';
@@ -4015,11 +4116,13 @@ function setPlayerQueueMode(mode) {
 
     const btn = findPlayerModeButton();
     updatePlayerModeButtonUI(btn);
-        if (mode === 'smart') {
+    if (mode === 'ytbrain') {
+        if (playlist[currentIndex]) fetchYouTubeBrainSuggestions(playlist[currentIndex]);
+        if (typeof showTempMessage === 'function') showTempMessage(` YT Brain Radio: Auto JioSaavn Queue`);
+    } else if (mode === 'smart') {
         SongMindEngine.resetHistory(currentIndex);
         if (typeof showTempMessage === 'function') showTempMessage(` Smart Shuffle: AI Mood & Vibe`);
-    } else 
-    if (mode === 'playlist') {
+    } else if (mode === 'playlist') {
         resetPlaylistCycle(true);
         const plIndices = getActivePlaylistIndices();
         if (plIndices.length > 0 && activeLockedPlaylist) {
@@ -4061,7 +4164,7 @@ function openPlayerModePopup(btn) {
         position: fixed;
         bottom: ${bottomPos}px;
         left: ${leftPos}px;
-        width: 190px;
+        width: 195px;
         background: linear-gradient(145deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.04) 100%);
         backdrop-filter: blur(22px) saturate(185%);
         -webkit-backdrop-filter: blur(22px) saturate(185%);
@@ -4080,28 +4183,37 @@ function openPlayerModePopup(btn) {
 
     const isStraight = playerQueueMode === 'straight';
     const isPlaylist = playerQueueMode === 'playlist';
-const isSmart = playerQueueMode === 'smart';
+    const isSmart = playerQueueMode === 'smart';
+    const isYtBrain = playerQueueMode === 'ytbrain';
+
     popup.innerHTML = `
-        <div id="mode-opt-straight" style="padding: 15px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 15px; font-weight: ${isStraight ? '700' : '500'}; cursor: pointer; border-bottom: 0.5px solid rgba(255,255,255,0.16);">
+        <div id="mode-opt-straight" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isStraight ? '700' : '500'}; cursor: pointer; border-bottom: 0.5px solid rgba(255,255,255,0.16);">
             <div style="display: flex; align-items: center; gap: 10px;">
                 <i class="fas fa-long-arrow-alt-right" style="width: 16px; color: rgba(255,255,255,0.9);"></i>
                 <span>Straight</span>
             </div>
             ${isStraight ? '<i class="fas fa-check" style="color: #ff3b30; font-size: 14px;"></i>' : ''}
         </div>
-        <div id="mode-opt-playlist" style="padding: 15px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 15px; font-weight: ${isPlaylist ? '700' : '500'}; cursor: pointer;">
+        <div id="mode-opt-playlist" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isPlaylist ? '700' : '500'}; cursor: pointer;">
             <div style="display: flex; align-items: center; gap: 10px;">
                 <i class="fas fa-list-ul" style="width: 16px; color: rgba(255,255,255,0.9);"></i>
                 <span>Playlist</span>
             </div>
             ${isPlaylist ? '<i class="fas fa-check" style="color: #ff3b30; font-size: 14px;"></i>' : ''}
         </div>
-                <div id="mode-opt-smart" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isSmart ? '700' : '500'}; cursor: pointer; border-top: 0.5px solid rgba(255,255,255,0.16);">
+        <div id="mode-opt-smart" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isSmart ? '700' : '500'}; cursor: pointer; border-top: 0.5px solid rgba(255,255,255,0.16);">
             <div style="display: flex; align-items: center; gap: 10px;">
                 <i class="fas fa-random" style="width: 16px; color: #1DB954;"></i>
                 <span>Smart Shuffle</span>
             </div>
             ${isSmart ? '<i class="fas fa-check" style="color: #1DB954; font-size: 14px;"></i>' : ''}
+        </div>
+        <div id="mode-opt-ytbrain" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; color: white; font-size: 14.5px; font-weight: ${isYtBrain ? '700' : '500'}; cursor: pointer; border-top: 0.5px solid rgba(255,255,255,0.16);">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <i class="fab fa-youtube" style="width: 16px; color: #ff3b30;"></i>
+                <span>YT Brain Radio</span>
+            </div>
+            ${isYtBrain ? '<i class="fas fa-check" style="color: #ff3b30; font-size: 14px;"></i>' : ''}
         </div>
     `;
 
@@ -4115,7 +4227,9 @@ const isSmart = playerQueueMode === 'smart';
     document.getElementById('mode-opt-straight').onclick = () => setPlayerQueueMode('straight');
     document.getElementById('mode-opt-playlist').onclick = () => setPlayerQueueMode('playlist');
     document.getElementById('mode-opt-smart').onclick = () => setPlayerQueueMode('smart');
+    document.getElementById('mode-opt-ytbrain').onclick = () => setPlayerQueueMode('ytbrain');
 }
+
 
 
 
