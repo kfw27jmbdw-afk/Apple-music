@@ -4690,15 +4690,13 @@ setInterval(() => {
             -webkit-user-select: none;
         }
 
-        .am-glass-shell {
+          .am-glass-shell {
             position: relative;
             height: 54px;
             border-radius: 9999px;
             overflow: hidden;
-            border: 0.5px solid rgba(255, 255, 255, 0.34);
-            background: rgba(24, 24, 28, 0.55);
-            backdrop-filter: blur(22px) saturate(180%);
-            -webkit-backdrop-filter: blur(22px) saturate(180%);
+            border: 0.5px solid rgba(255, 255, 255, 0.42);
+            background: transparent;
             box-shadow:
                 0 14px 34px rgba(0, 0, 0, 0.55),
                 0 2px 8px rgba(0, 0, 0, 0.35),
@@ -4973,15 +4971,22 @@ setInterval(() => {
     let ambientVersion = 1;
     let lastAmbientImg = '';
 
-        function paintAmbientGlassTexture(imgUrl = null) {
+            function paintAmbientGlassTexture(imgUrl = null) {
         const g = ambientCtx.createLinearGradient(0, 0, 512, 512);
-        g.addColorStop(0, '#3a1c32');
-        g.addColorStop(0.5, '#1e2a4a');
-        g.addColorStop(1, '#4a192c');
+        g.addColorStop(0, '#ff2a85');
+        g.addColorStop(0.48, '#3a7bd5');
+        g.addColorStop(1, '#ff5e3a');
         ambientCtx.fillStyle = g;
         ambientCtx.fillRect(0, 0, 512, 512);
 
-        // Library ke top 4 album covers ka mosaic banao taaki scroll karne par real covers refract hon
+        // High-contrast light lines taaki glass ke edges par bending साफ दिखे
+        ambientCtx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+        ambientCtx.lineWidth = 2;
+        for (let i = 0; i <= 512; i += 32) {
+            ambientCtx.beginPath(); ambientCtx.moveTo(i, 0); ambientCtx.lineTo(i, 512); ambientCtx.stroke();
+            ambientCtx.beginPath(); ambientCtx.moveTo(0, i); ambientCtx.lineTo(512, i); ambientCtx.stroke();
+        }
+
         const thumbs = (typeof playlist !== 'undefined' ? playlist : [])
             .map(s => s && s.img)
             .filter(Boolean)
@@ -4995,15 +5000,16 @@ setInterval(() => {
             img.onload = () => {
                 const x = (i % 2) * 256;
                 const y = Math.floor(i / 2) * 256;
-                ambientCtx.globalAlpha = 0.85;
+                ambientCtx.filter = 'saturate(155%) contrast(120%) brightness(110%)';
                 ambientCtx.drawImage(img, x, y, 256, 256);
-                ambientCtx.globalAlpha = 1.0;
+                ambientCtx.filter = 'none';
                 ambientVersion++;
             };
             img.src = src;
         });
         ambientVersion++;
     }
+
 
     paintAmbientGlassTexture();
 
@@ -5055,10 +5061,10 @@ setInterval(() => {
                     sdPill(localPx + eps.yx, center, center) - sdPill(localPx - eps.yx, center, center)
                 ) + 1e-5);
 
-                float rimWidth = min(u_size.x, u_size.y) * 0.17;
+                                float rimWidth = min(u_size.x, u_size.y) * 0.22;
                 float rim = smoothstep(-rimWidth, 0.0, dOuter);
                 float bend = rim * rim * rim;
-                vec2 offset = -gradOuter * (bend * 22.0) + (center - localPx) * 0.035;
+                vec2 offset = -gradOuter * (bend * 30.0) + (center - localPx) * 0.045;
 
                 float inPill = 0.0;
                 float pillHighlight = 0.0;
@@ -5088,10 +5094,10 @@ setInterval(() => {
                         col += vec3(r, g, b);
                     }
                 }
-                col /= 9.0;
-                col = mix(col, vec3(1.0), 0.07 + inPill * 0.12);
-                col += vec3(smoothstep(-2.2, 0.0, dOuter) * 0.24 + pillHighlight);
-                fragColor = vec4(col, 0.92);
+                                col /= 9.0;
+                col = mix(col, vec3(1.0), 0.06 + inPill * 0.13);
+                col += vec3(smoothstep(-2.4, 0.0, dOuter) * 0.28 + pillHighlight);
+                fragColor = vec4(col, 1.0);
             }
         `;
 
