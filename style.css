@@ -1929,6 +1929,12 @@ html, body {
   color: #000000;
   border-color: #1db954;
 }
+/* Purane bottom nav wrapper ki black patti khatam */
+nav, .bottom-nav, .nav-wrapper, .bottom-bar, footer {
+    display: none !important;
+    height: 0 !important;
+    background: transparent !important;
+}
 
 
 
