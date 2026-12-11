@@ -2136,16 +2136,20 @@ function openSearchStack() {
 // 1. UNIFIED HYBRID SEARCH LOGIC (Cloud + Drive + Live JioSaavn 320k + Audius)
 let hybridSearchSeq = 0;
 
-async function handleHybridSearch() {
-    const rawQuery = document.getElementById('app-search-input').value.trim();
+// 1. UNIFIED HYBRID SEARCH LOGIC (Cloud + Live JioSaavn 320k + Audius)
+let hybridSearchSeq = 0;
+
+window.handleHybridSearch = async function() {
+    const inputEl = document.getElementById('app-search-input');
     const tray = document.getElementById('global-search-results');
+    if (!inputEl || !tray) return;
+
+    const rawQuery = inputEl.value.trim();
     const subNavs = document.querySelectorAll('.library-sub-nav');
     const mySeq = ++hybridSearchSeq;
     
     if (!rawQuery || rawQuery.length < 1) {
-        if (tray) {
-            tray.innerHTML = '<div style="padding:100px 40px; text-align:center; color:#444; font-size:15px; font-weight:500;"> Search any song on JioSaavn, Audius & Cloud...</div>';
-        }
+        tray.innerHTML = '<div style="padding:100px 40px; text-align:center; color:#444; font-size:15px; font-weight:500;"> Search any song on JioSaavn, Audius & Cloud...</div>';
         subNavs.forEach(nav => nav.style.setProperty('display', 'flex', 'important'));
         return;
     }
@@ -2163,12 +2167,14 @@ async function handleHybridSearch() {
 
     tray.innerHTML = `
         <div style="padding: 60px 20px 14px 20px;">
-            <p style="color: #8e8e93; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 5px;">Hybrid Search results for</p>
+            <p style="color: #8e8e93; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 5px;">Search results for</p>
             <h1 style="color: white; font-size: 28px; font-weight: 800; margin: 0; letter-spacing: -1px;">"${rawQuery}"</h1>
         </div>
         <div id="search-items-container"></div>
         <div id="hybrid-online-container">
-            <div style="padding:24px; text-align:center; color:#8e8e93; font-size:13px;"> Fetching JioSaavn 320kbps & Audius...</div>
+            <div style="padding:26px 20px; text-align:center; color:#ff3b30; font-size:13.5px; font-weight:600;">
+                <i class="fas fa-spinner fa-spin" style="margin-right:8px;"></i>Searching JioSaavn & Audius...
+            </div>
         </div>
     `;
 
@@ -2180,7 +2186,7 @@ async function handleHybridSearch() {
     let localMatchesFound = false;
     let queryLower = rawQuery.toLowerCase();
 
-    // 1. Pehle Tere Local / Playlist / Cloud Cache Gaane Dikhao
+    // 1. Pehle Tere Local / Playlist / Cloud Gaane Dikhao
     playlist.forEach((song, idx) => {
         if (!song) return;
         if ((song.name && song.name.toLowerCase().includes(queryLower)) ||
@@ -2194,18 +2200,24 @@ async function handleHybridSearch() {
         }
     });
 
-    // 2. Phir Live JioSaavn (320kbps) + Audius Results Laao
+    // 2. Live JioSaavn + Audius Search
+    if (typeof searchJioSaavnTracks !== 'function') {
+        onlineContainer.innerHTML = `<div style="text-align:center; padding:30px 20px; color:#ff453a; font-size:13px;">⚠️ Online search engine not loaded in script.js</div>`;
+        return;
+    }
+
     try {
         const [saavnList, audiusList] = await Promise.all([
-            searchJioSaavnTracks(rawQuery, 15),
-            searchAudiusTracks(rawQuery, 6)
+            searchJioSaavnTracks(rawQuery, 15).catch(() => []),
+            (typeof searchAudiusTracks === 'function' ? searchAudiusTracks(rawQuery, 6).catch(() => []) : [])
         ]);
 
         if (mySeq !== hybridSearchSeq) return;
-        onlineContainer.innerHTML = '';
 
         const combinedOnline = [...saavnList, ...audiusList];
         let onlineCount = 0;
+
+        onlineContainer.innerHTML = '';
 
         combinedOnline.forEach(song => {
             const key = `${song.name.toLowerCase()}__${(song.artist || '').toLowerCase()}`;
@@ -2216,14 +2228,19 @@ async function handleHybridSearch() {
             }
         });
 
-        if (!localMatchesFound && onlineCount === 0) {
-            onlineContainer.innerHTML = `<div style="text-align:center; padding:80px 40px; color:#666; font-size:14px;">No results for "${rawQuery}"</div>`;
+        if (onlineCount === 0) {
+            onlineContainer.innerHTML = `
+                <div onclick="handleHybridSearch()" style="text-align:center; padding:32px 20px; color:#8e8e93; font-size:13.5px; cursor:pointer;">
+                    ${localMatchesFound ? 'No extra online matches found on JioSaavn/Audius • Tap to retry' : `No results found for "${rawQuery}" • Tap to retry`}
+                </div>`;
         }
     } catch (err) {
         console.error("Hybrid Search Error:", err);
-        if (onlineContainer) onlineContainer.innerHTML = '';
+        if (onlineContainer) {
+            onlineContainer.innerHTML = `<div onclick="handleHybridSearch()" style="text-align:center; padding:30px 20px; color:#ff453a; font-size:13.5px; cursor:pointer;">⚠️ Online Search Failed — Tap to Retry</div>`;
+        }
     }
-}
+};
 
 
 // 2. SEARCH ROW RENDERER
