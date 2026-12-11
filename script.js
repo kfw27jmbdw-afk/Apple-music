@@ -4329,9 +4329,6 @@ async function playQueueDrawerItem(type, index) {
         const item = ytUpNextQueue[index];
         if (!item) return;
         ytUpNextQueue.splice(index, 1);
-                const item = ytUpNextQueue[index];
-        if (!item) return;
-        ytUpNextQueue.splice(index, 1);
         saveLockedSmartQueue();
 
         if (typeof showTempMessage === 'function') showTempMessage(` Playing: ${item.title}`);
