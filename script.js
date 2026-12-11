@@ -4632,3 +4632,747 @@ setInterval(() => {
         updatePlayerModeButtonUI(btn);
     }
 }, 500);
+/* ============================================================================
+    LIQUID GLASS MORPHING DOCK (WEBGL2 OPTICAL REFRACTION + APP WIRING)
+   ============================================================================ */
+(function initAppleMusicLiquidDock() {
+    if (document.getElementById('am-liquid-glass-dock-wrap')) return;
+
+    // 1. Inject Liquid Glass Dock CSS
+    const style = document.createElement('style');
+    style.id = 'am-liquid-dock-styles';
+    style.textContent = `
+        #tab-stack, #search-stack, .bottom-nav-container {
+            display: none !important;
+        }
+
+        #am-liquid-glass-dock-wrap {
+            position: fixed;
+            bottom: max(14px, env(safe-area-inset-bottom));
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 19500;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: auto;
+        }
+
+        .am-glass-dock {
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            width: min(372px, calc(100vw - 24px));
+            height: 54px;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .am-glass-shell {
+            position: relative;
+            height: 54px;
+            border-radius: 9999px;
+            overflow: hidden;
+            border: 0.5px solid rgba(255, 255, 255, 0.34);
+            background: rgba(24, 24, 28, 0.55);
+            backdrop-filter: blur(22px) saturate(180%);
+            -webkit-backdrop-filter: blur(22px) saturate(180%);
+            box-shadow:
+                0 14px 34px rgba(0, 0, 0, 0.55),
+                0 2px 8px rgba(0, 0, 0, 0.35),
+                inset 0 0.5px 0.5px rgba(255, 255, 255, 0.72),
+                inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.2);
+            transform: translateZ(0);
+            transition: flex 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+                        width 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+                        min-width 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        .am-glass-canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 0;
+            pointer-events: none;
+            display: block;
+            opacity: 0.88;
+        }
+
+        .am-tabs-shell {
+            flex: 1 1 auto;
+            min-width: 0;
+            display: flex;
+            align-items: center;
+            padding: 4px;
+        }
+
+        .am-glass-dock.search-open .am-tabs-shell {
+            flex: 0 0 54px;
+            width: 54px;
+            min-width: 54px;
+            padding: 0;
+        }
+
+        .am-tab-indicator {
+            position: absolute;
+            top: 4px;
+            left: 0;
+            height: calc(100% - 8px);
+            border-radius: 9999px;
+            background: rgba(255, 255, 255, 0.12);
+            border: 0.5px solid rgba(255, 255, 255, 0.52);
+            box-shadow:
+                0 3px 12px rgba(0, 0, 0, 0.28),
+                inset 0 0.5px 0.5px rgba(255, 255, 255, 0.9),
+                inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.25);
+            pointer-events: none;
+            z-index: 1;
+            transition: opacity 0.2s ease;
+        }
+
+        .am-glass-dock.search-open .am-tab-indicator {
+            opacity: 0;
+        }
+
+        .am-tabs-row {
+            position: relative;
+            z-index: 2;
+            display: flex;
+            align-items: center;
+            width: 100%;
+            height: 100%;
+            transition: opacity 0.18s ease, transform 0.28s ease;
+        }
+
+        .am-glass-dock.search-open .am-tabs-row {
+            opacity: 0;
+            pointer-events: none;
+            transform: scale(0.86);
+        }
+
+        .am-tab-item {
+            position: relative;
+            flex: 1 1 0;
+            height: 100%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 0 8px;
+            border: none;
+            background: transparent;
+            border-radius: 9999px;
+            font-family: inherit;
+            font-size: 13px;
+            font-weight: 500;
+            color: rgba(255, 255, 255, 0.88);
+            cursor: pointer;
+            outline: none;
+            white-space: nowrap;
+            -webkit-tap-highlight-color: transparent;
+            text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+            transition: color 0.22s ease, transform 0.14s ease;
+        }
+
+        .am-tab-item:active {
+            transform: scale(0.94);
+        }
+
+        .am-tab-item[aria-selected="true"] {
+            color: #ff3b30;
+            font-weight: 600;
+        }
+
+        .am-tab-item svg {
+            width: 17px;
+            height: 17px;
+            flex-shrink: 0;
+            filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.5));
+            transition: stroke 0.22s ease;
+        }
+
+        .am-collapsed-tab-btn {
+            position: absolute;
+            inset: 0;
+            z-index: 3;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: none;
+            background: transparent;
+            color: #ffffff;
+            cursor: pointer;
+            opacity: 0;
+            pointer-events: none;
+            transform: scale(0.65);
+            transition: opacity 0.24s ease 0.1s, transform 0.34s cubic-bezier(0.22, 1, 0.36, 1) 0.06s;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .am-glass-dock.search-open .am-collapsed-tab-btn {
+            opacity: 1;
+            pointer-events: auto;
+            transform: scale(1);
+        }
+
+        .am-collapsed-tab-btn:active {
+            transform: scale(0.9);
+        }
+
+        .am-collapsed-tab-btn svg {
+            width: 21px;
+            height: 21px;
+        }
+
+        .am-search-shell {
+            flex: 0 0 54px;
+            width: 54px;
+            min-width: 54px;
+            display: flex;
+            align-items: center;
+        }
+
+        .am-glass-dock.search-open .am-search-shell {
+            flex: 1 1 auto;
+            width: auto;
+        }
+
+        .am-search-trigger {
+            position: absolute;
+            inset: 0;
+            z-index: 3;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: none;
+            background: transparent;
+            color: #ffffff;
+            cursor: pointer;
+            opacity: 1;
+            transform: scale(1);
+            transition: opacity 0.18s ease, transform 0.24s ease;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .am-glass-dock.search-open .am-search-trigger {
+            opacity: 0;
+            pointer-events: none;
+            transform: scale(0.7);
+        }
+
+        .am-search-trigger:active {
+            transform: scale(0.9);
+        }
+
+        .am-search-trigger svg {
+            width: 20px;
+            height: 20px;
+        }
+
+        .am-search-form {
+            position: relative;
+            z-index: 2;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            height: 100%;
+            padding: 0 14px;
+            opacity: 0;
+            pointer-events: none;
+            transform: translateX(10px);
+            transition: opacity 0.22s ease 0.12s, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1) 0.1s;
+        }
+
+        .am-glass-dock.search-open .am-search-form {
+            opacity: 1;
+            pointer-events: auto;
+            transform: translateX(0);
+        }
+
+        .am-search-form svg {
+            width: 17px;
+            height: 17px;
+            color: rgba(255, 255, 255, 0.78);
+            flex-shrink: 0;
+        }
+
+        .am-search-input {
+            flex: 1 1 auto;
+            min-width: 0;
+            border: none;
+            background: transparent;
+            color: #ffffff;
+            font-family: inherit;
+            font-size: 15px;
+            font-weight: 500;
+            outline: none;
+            user-select: text;
+            -webkit-user-select: text;
+        }
+
+        .am-search-input::placeholder {
+            color: rgba(255, 255, 255, 0.6);
+        }
+
+        .am-clear-btn {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            border: none;
+            background: rgba(255, 255, 255, 0.24);
+            color: #ffffff;
+            font-size: 12px;
+            line-height: 1;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+
+        .am-clear-btn.visible {
+            display: inline-flex;
+        }
+
+        /* Mini player ko Liquid Glass Dock ke theek upar adjust karo */
+        #mini-player {
+            bottom: calc(max(14px, env(safe-area-inset-bottom)) + 64px) !important;
+        }
+    `;
+    document.head.appendChild(style);
+
+    // 2. Dynamic Ambient Texture for WebGL2 Optical Refraction
+    const ambientCanvas = document.createElement('canvas');
+    ambientCanvas.width = 512;
+    ambientCanvas.height = 512;
+    const ambientCtx = ambientCanvas.getContext('2d');
+    let ambientVersion = 1;
+    let lastAmbientImg = '';
+
+    function paintAmbientGlassTexture(imgUrl = null) {
+        const g = ambientCtx.createLinearGradient(0, 0, 512, 512);
+        g.addColorStop(0, '#1c1c24');
+        g.addColorStop(0.45, '#2b1620');
+        g.addColorStop(1, '#10141f');
+        ambientCtx.fillStyle = g;
+        ambientCtx.fillRect(0, 0, 512, 512);
+
+        if (imgUrl) {
+            const img = new Image();
+            img.crossOrigin = 'Anonymous';
+            img.onload = () => {
+                ambientCtx.globalAlpha = 0.55;
+                ambientCtx.drawImage(img, 0, 0, 512, 512);
+                ambientCtx.globalAlpha = 1.0;
+                ambientVersion++;
+            };
+            img.src = imgUrl;
+        }
+        ambientVersion++;
+    }
+    paintAmbientGlassTexture();
+
+    function attachRefractiveGlass(shellEl, hasInnerPill = false) {
+        const canvas = document.createElement('canvas');
+        canvas.className = 'am-glass-canvas';
+        shellEl.insertBefore(canvas, shellEl.firstChild);
+
+        const gl = canvas.getContext('webgl2', { antialias: true, alpha: true });
+        if (!gl) return () => {};
+
+        const vs = `#version 300 es
+            in vec2 a_pos;
+            void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+        `;
+
+        const fs = `#version 300 es
+            precision highp float;
+            uniform sampler2D u_tex;
+            uniform vec2 u_size;
+            uniform vec2 u_origin;
+            uniform vec2 u_viewport;
+            uniform vec2 u_pan;
+            uniform vec4 u_pill;
+            uniform float u_hasPill;
+            out vec4 fragColor;
+
+            float sdPill(vec2 p, vec2 c, vec2 h) {
+                float r = min(h.x, h.y);
+                vec2 q = abs(p - c) - (h - vec2(r));
+                return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            }
+
+            vec3 sampleBg(vec2 screenPx) {
+                vec2 uv = (screenPx + u_pan) / max(u_viewport, vec2(1.0));
+                vec2 m = abs(mod(uv - 1.0, 2.0) - 1.0);
+                return texture(u_tex, m).rgb;
+            }
+
+            void main() {
+                vec2 localPx = vec2(gl_FragCoord.x, u_size.y - gl_FragCoord.y);
+                vec2 screenPx = u_origin + localPx;
+                vec2 center = u_size * 0.5;
+                float dOuter = sdPill(localPx, center, center);
+
+                vec2 eps = vec2(1.0, 0.0);
+                vec2 gradOuter = normalize(vec2(
+                    sdPill(localPx + eps.xy, center, center) - sdPill(localPx - eps.xy, center, center),
+                    sdPill(localPx + eps.yx, center, center) - sdPill(localPx - eps.yx, center, center)
+                ) + 1e-5);
+
+                float rimWidth = min(u_size.x, u_size.y) * 0.17;
+                float rim = smoothstep(-rimWidth, 0.0, dOuter);
+                float bend = rim * rim * rim;
+                vec2 offset = -gradOuter * (bend * 22.0) + (center - localPx) * 0.035;
+
+                float inPill = 0.0;
+                float pillHighlight = 0.0;
+                if (u_hasPill > 0.5) {
+                    float dPill = sdPill(localPx, u_pill.xy, u_pill.zw);
+                    if (dPill < 0.0) {
+                        inPill = 1.0;
+                        vec2 gradPill = normalize(vec2(
+                            sdPill(localPx + eps.xy, u_pill.xy, u_pill.zw) - sdPill(localPx - eps.xy, u_pill.xy, u_pill.zw),
+                            sdPill(localPx + eps.yx, u_pill.xy, u_pill.zw) - sdPill(localPx - eps.yx, u_pill.xy, u_pill.zw)
+                        ) + 1e-5);
+                        float rimP = smoothstep(-u_pill.w * 0.28, 0.0, dPill);
+                        float bendP = rimP * rimP * rimP;
+                        offset += -gradPill * (bendP * 18.0) + (u_pill.xy - localPx) * 0.06;
+                        pillHighlight = smoothstep(-2.0, 0.0, dPill) * 0.28;
+                    }
+                }
+
+                vec3 col = vec3(0.0);
+                float disp = 1.18;
+                for (int i = -1; i <= 1; i++) {
+                    for (int j = -1; j <= 1; j++) {
+                        vec2 jit = vec2(float(i), float(j)) * 1.4;
+                        float r = sampleBg(screenPx + offset * disp + jit).r;
+                        float g = sampleBg(screenPx + offset + jit).g;
+                        float b = sampleBg(screenPx + offset / disp + jit).b;
+                        col += vec3(r, g, b);
+                    }
+                }
+                col /= 9.0;
+                col = mix(col, vec3(1.0), 0.07 + inPill * 0.12);
+                col += vec3(smoothstep(-2.2, 0.0, dOuter) * 0.24 + pillHighlight);
+                fragColor = vec4(col, 0.92);
+            }
+        `;
+
+        function compile(type, src) {
+            const s = gl.createShader(type);
+            gl.shaderSource(s, src);
+            gl.compileShader(s);
+            return s;
+        }
+
+        const prog = gl.createProgram();
+        gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
+        gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
+        gl.linkProgram(prog);
+        gl.useProgram(prog);
+
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+        const aPos = gl.getAttribLocation(prog, 'a_pos');
+        gl.enableVertexAttribArray(aPos);
+        gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT);
+
+        const uSize = gl.getUniformLocation(prog, 'u_size');
+        const uOrigin = gl.getUniformLocation(prog, 'u_origin');
+        const uViewport = gl.getUniformLocation(prog, 'u_viewport');
+        const uPan = gl.getUniformLocation(prog, 'u_pan');
+        const uPill = gl.getUniformLocation(prog, 'u_pill');
+        const uHasPill = gl.getUniformLocation(prog, 'u_hasPill');
+        let uploadedVersion = -1;
+
+        return function draw(panX, panY, pillRect, showPill) {
+            const rect = shellEl.getBoundingClientRect();
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const w = Math.max(1, Math.round(rect.width * dpr));
+            const h = Math.max(1, Math.round(rect.height * dpr));
+
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+                gl.viewport(0, 0, w, h);
+            }
+
+            if (uploadedVersion !== ambientVersion) {
+                gl.bindTexture(gl.TEXTURE_2D, tex);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ambientCanvas);
+                uploadedVersion = ambientVersion;
+            }
+
+            gl.uniform2f(uSize, w, h);
+            gl.uniform2f(uOrigin, rect.left * dpr, rect.top * dpr);
+            gl.uniform2f(uViewport, window.innerWidth * dpr, window.innerHeight * dpr);
+            gl.uniform2f(uPan, panX * dpr, panY * dpr);
+            gl.uniform1f(uHasPill, hasInnerPill && showPill ? 1.0 : 0.0);
+
+            if (pillRect) {
+                gl.uniform4f(
+                    uPill,
+                    pillRect.cx * dpr,
+                    h * 0.5,
+                    pillRect.halfW * dpr,
+                    ((rect.height - 8) * 0.5) * dpr
+                );
+            }
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        };
+    }
+
+    // 3. Build Dock DOM
+    const glyph = (d) => `
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="${d}" />
+        </svg>
+    `;
+
+    const navItems = [
+        { value: 'home', appTab: 'home', label: 'Home', icon: glyph('M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z') },
+        { value: 'browse', appTab: 'all-songs', label: 'Browse', icon: glyph('M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.2 7.8-2.1 5.3-5.3 2.1 2.1-5.3 5.3-2.1z') },
+        { value: 'library', appTab: 'library', label: 'Library', icon: glyph('m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5') }
+    ];
+    const searchIcon = glyph('M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14zm5-2 4 4');
+
+    const wrap = document.createElement('div');
+    wrap.id = 'am-liquid-glass-dock-wrap';
+
+    const dock = document.createElement('div');
+    dock.className = 'am-glass-dock';
+
+    const tabsShell = document.createElement('div');
+    tabsShell.className = 'am-glass-shell am-tabs-shell';
+
+    const indicator = document.createElement('div');
+    indicator.className = 'am-tab-indicator';
+    tabsShell.appendChild(indicator);
+
+    const tabsRow = document.createElement('div');
+    tabsRow.className = 'am-tabs-row';
+    tabsRow.setAttribute('role', 'tablist');
+
+    const collapsedBtn = document.createElement('button');
+    collapsedBtn.type = 'button';
+    collapsedBtn.className = 'am-collapsed-tab-btn';
+    collapsedBtn.setAttribute('aria-label', 'Back to tabs');
+
+    let currentTab = 'home';
+    let isSearchOpen = false;
+    const spring = { x: 4, w: 84, tx: 4, tw: 84, vx: 0, vw: 0 };
+    const buttons = new Map();
+
+    function updateCollapsedIcon() {
+        const activeObj = navItems.find(i => i.value === currentTab) || navItems[0];
+        collapsedBtn.innerHTML = activeObj.icon;
+    }
+
+    function syncTarget(snap = false) {
+        const activeBtn = buttons.get(currentTab);
+        if (!activeBtn) return;
+        spring.tx = activeBtn.offsetLeft + 4;
+        spring.tw = activeBtn.offsetWidth;
+        if (snap) {
+            spring.x = spring.tx;
+            spring.w = spring.tw;
+            spring.vx = 0;
+            spring.vw = 0;
+        }
+    }
+
+    function selectDockTab(nextTab, triggerSwitch = true) {
+        currentTab = nextTab;
+        buttons.forEach((btn, val) => {
+            const sel = val === currentTab;
+            btn.setAttribute('aria-selected', String(sel));
+            btn.tabIndex = sel ? 0 : -1;
+        });
+        updateCollapsedIcon();
+        syncTarget(false);
+
+        const navObj = navItems.find(i => i.value === nextTab);
+        if (triggerSwitch && navObj && typeof switchTab === 'function') {
+            switchTab(navObj.appTab);
+        }
+    }
+
+    navItems.forEach((item) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'am-tab-item';
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', String(item.value === currentTab));
+        btn.innerHTML = `${item.icon}<span>${item.label}</span>`;
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            selectDockTab(item.value, true);
+        });
+        buttons.set(item.value, btn);
+        tabsRow.appendChild(btn);
+    });
+
+    tabsShell.appendChild(tabsRow);
+    tabsShell.appendChild(collapsedBtn);
+
+    const searchShell = document.createElement('div');
+    searchShell.className = 'am-glass-shell am-search-shell';
+
+    const searchTrigger = document.createElement('button');
+    searchTrigger.type = 'button';
+    searchTrigger.className = 'am-search-trigger';
+    searchTrigger.innerHTML = searchIcon;
+
+    const searchForm = document.createElement('div');
+    searchForm.className = 'am-search-form';
+    searchForm.innerHTML = `${searchIcon}`;
+
+    const dockInput = document.createElement('input');
+    dockInput.type = 'search';
+    dockInput.className = 'am-search-input';
+    dockInput.placeholder = 'Search JioSaavn, Audius & Cloud...';
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'am-clear-btn';
+    clearBtn.textContent = '✕';
+
+    searchForm.appendChild(dockInput);
+    searchForm.appendChild(clearBtn);
+    searchShell.appendChild(searchTrigger);
+    searchShell.appendChild(searchForm);
+
+    dock.appendChild(tabsShell);
+    dock.appendChild(searchShell);
+    wrap.appendChild(dock);
+    document.body.appendChild(wrap);
+
+    // 4. Connect Morphing Search to App's Hybrid Search Engine
+    function openMorphSearch(e) {
+        if (e) e.stopPropagation();
+        if (isSearchOpen) return;
+        isSearchOpen = true;
+        dock.classList.add('search-open');
+
+        if (typeof openSearchStack === 'function') openSearchStack();
+        const hiddenStack = document.getElementById('search-stack');
+        if (hiddenStack) hiddenStack.style.display = 'none';
+
+        setTimeout(() => dockInput.focus(), 120);
+    }
+
+    function closeMorphSearch(e) {
+        if (e) e.stopPropagation();
+        if (!isSearchOpen) return;
+        isSearchOpen = false;
+        dockInput.blur();
+        dockInput.value = '';
+        clearBtn.classList.remove('visible');
+        dock.classList.remove('search-open');
+
+        const legacyInput = document.getElementById('app-search-input');
+        if (legacyInput) legacyInput.value = '';
+        if (typeof closeSearchStack === 'function') closeSearchStack();
+
+        setTimeout(() => syncTarget(true), 430);
+    }
+
+    searchTrigger.addEventListener('click', openMorphSearch);
+    collapsedBtn.addEventListener('click', closeMorphSearch);
+
+    dockInput.addEventListener('input', () => {
+        clearBtn.classList.toggle('visible', dockInput.value.length > 0);
+        const legacyInput = document.getElementById('app-search-input');
+        if (legacyInput) legacyInput.value = dockInput.value;
+        if (typeof window.handleHybridSearch === 'function') {
+            window.handleHybridSearch();
+        } else if (typeof handleHybridSearch === 'function') {
+            handleHybridSearch();
+        }
+    });
+
+    dockInput.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') dockInput.blur();
+    });
+
+    clearBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dockInput.value = '';
+        clearBtn.classList.remove('visible');
+        const legacyInput = document.getElementById('app-search-input');
+        if (legacyInput) legacyInput.value = '';
+        if (typeof window.handleHybridSearch === 'function') {
+            window.handleHybridSearch();
+        }
+        dockInput.focus();
+    });
+
+    // When user taps a song in search results, collapse dock cleanly
+    const origPlayCloud = window.playSelectedCloudSong;
+    if (typeof origPlayCloud === 'function') {
+        window.playSelectedCloudSong = function(song) {
+            origPlayCloud(song);
+            if (isSearchOpen) {
+                isSearchOpen = false;
+                dockInput.value = '';
+                clearBtn.classList.remove('visible');
+                dock.classList.remove('search-open');
+                setTimeout(() => syncTarget(true), 430);
+            }
+        };
+    }
+
+    updateCollapsedIcon();
+    requestAnimationFrame(() => syncTarget(true));
+    window.addEventListener('resize', () => {
+        if (!isSearchOpen) syncTarget(true);
+    });
+
+    const renderTabsGlass = attachRefractiveGlass(tabsShell, true);
+    const renderSearchGlass = attachRefractiveGlass(searchShell, false);
+
+    function animate() {
+        // Sync current song's cover art into glass refraction texture
+        if (typeof playlist !== 'undefined' && playlist[currentIndex] && playlist[currentIndex].img !== lastAmbientImg) {
+            lastAmbientImg = playlist[currentIndex].img;
+            paintAmbientGlassTexture(lastAmbientImg);
+        }
+
+        const scrollOffset = window.scrollY || document.documentElement.scrollTop || 0;
+
+        spring.vx = (spring.vx + (spring.tx - spring.x) * 0.2) * 0.72;
+        spring.vw = (spring.vw + (spring.tw - spring.w) * 0.2) * 0.72;
+        spring.x += spring.vx;
+        spring.w += spring.vw;
+
+        indicator.style.width = `${spring.w}px`;
+        indicator.style.transform = `translateX(${spring.x}px)`;
+
+        renderTabsGlass(
+            0,
+            scrollOffset * 0.4,
+            { cx: spring.x + spring.w * 0.5, halfW: spring.w * 0.5 },
+            !isSearchOpen
+        );
+        renderSearchGlass(0, scrollOffset * 0.4, null, false);
+
+        requestAnimationFrame(animate);
+    }
+    requestAnimationFrame(animate);
+})();
+
