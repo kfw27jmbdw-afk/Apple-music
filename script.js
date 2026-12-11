@@ -352,9 +352,10 @@ window.addEventListener('load', startCloudSync);
     HYBRID ONLINE ENGINE (JIOSAAVN 320KBPS + AUDIUS + YOUTUBE BRAIN)
    ============================================================================ */
 const SAAVN_MIRRORS = [
-    'https://saavn.dev/api/search/songs',
+    'https://saavn.sumit.co/api/search/songs',
+    'https://jiosaavn-api-privatecvc2.vercel.app/search/songs',
     'https://jiosavan-api-with-playlist.vercel.app/api/search/songs',
-    'https://saavn.sumit.co/api/search/songs'
+    'https://saavn.dev/api/search/songs'
 ];
 
 const AUDIUS_MIRRORS = [
@@ -374,7 +375,136 @@ const INVIDIOUS_YT_MIRRORS = [
     'https://invidious.nerdvpn.de'
 ];
 
+async function fetchJsonWithTimeout(url, ms = 6000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+        const res = await fetch(url, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return await res.json();
+    } catch (e) {
+        clearTimeout(timer);
+        throw e;
+    }
+}
+
+function decodeEntitiesSafe(str) {
+    if (!str) return '';
+    const t = document.createElement('textarea');
+    t.innerHTML = str;
+    return t.value;
+}
+
+function parseSaavnSongItem(item) {
+    const downloads = item.downloadUrl || [];
+    const bestAudio = downloads.find(d => d.quality === '320kbps')
+        || downloads.find(d => d.quality === '160kbps')
+        || downloads[downloads.length - 1];
+    const images = item.image || [];
+    const bestImg = images.find(i => i.quality === '500x500')
+        || images.find(i => i.quality === '150x150')
+        || images[images.length - 1];
+    const artists = item.artists?.primary?.map(a => a.name).join(', ')
+        || item.primaryArtists
+        || item.subtitle
+        || 'JioSaavn Artist';
+
+    const rawUrl = bestAudio?.url || bestAudio?.link || '';
+    const rawImg = bestImg?.url || bestImg?.link || defaultImg;
+
+    return {
+        name: decodeEntitiesSafe(item.name || item.title || 'Untitled'),
+        artist: decodeEntitiesSafe(artists),
+        url: rawUrl.replace(/^http:\/\//i, 'https://'),
+        img: rawImg.replace(/^http:\/\//i, 'https://').replace('150x150', '500x500'),
+        isHybrid: true,
+        hybridSource: 'JioSaavn 320k',
+        saavnId: item.id
+    };
+}
+
+async function searchJioSaavnTracks(query, limit = 15) {
+    const mirrorPromises = SAAVN_MIRRORS.map(async (base) => {
+        const json = await fetchJsonWithTimeout(`${base}?query=${encodeURIComponent(query)}&limit=${limit}`, 6000);
+        const list = json?.data?.results || json?.results || [];
+        if (!Array.isArray(list) || list.length === 0) throw new Error('Empty');
+        const parsed = list.map(parseSaavnSongItem).filter(s => s.url);
+        if (parsed.length === 0) throw new Error('No playable URL');
+        return parsed;
+    });
+
+    try {
+        return await Promise.any(mirrorPromises);
+    } catch (e) {}
+
+    for (const base of SAAVN_MIRRORS) {
+        try {
+            const globalUrl = base.replace('/search/songs', '/search');
+            const json = await fetchJsonWithTimeout(`${globalUrl}?query=${encodeURIComponent(query)}`, 5500);
+            const list = json?.data?.songs?.results || json?.songs?.results || [];
+            const parsed = list.map(parseSaavnSongItem).filter(s => s.url);
+            if (parsed.length > 0) return parsed;
+        } catch (e) {}
+    }
+    return [];
+}
+
+async function searchAudiusTracks(query, limit = 8) {
+    for (const node of AUDIUS_MIRRORS) {
+        try {
+            const json = await fetchJsonWithTimeout(`${node}/v1/tracks/search?query=${encodeURIComponent(query)}&limit=${limit}&app_name=AppleMusicPro`, 5500);
+            const list = json?.data || [];
+            if (!Array.isArray(list)) continue;
+
+            return list.map(t => ({
+                name: t.title || 'Untitled',
+                artist: t.user?.name || 'Audius Artist',
+                url: `${node}/v1/tracks/${t.id}/stream?app_name=AppleMusicPro`,
+                img: t.artwork?.['480x480'] || t.artwork?.['150x150'] || defaultImg,
+                isHybrid: true,
+                hybridSource: 'Audius'
+            }));
+        } catch (e) {}
+    }
+    return [];
+}
+
+function cleanYtTitleForSaavn(rawTitle, channel = '') {
+    if (!rawTitle) return null;
+    let cleaned = decodeEntitiesSafe(rawTitle)
+        .replace(/[\(\[\{](official\s*(music\s*)?video|official\s*audio|lyrical(\s*video)?|full\s*(video\s*)?song|4k|hd|8k|visualizer|live|remix|bass\s*boosted|slowed\s*\+?\s*reverb|audio|video|status|teaser|trailer|promo)[\)\]\}]/gi, '')
+        .replace(/\|.*$/g, '')
+        .replace(/\b(official\s*video|official\s*audio|full\s*song|lyrical\s*video|hd\s*video|4k\s*video)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    if (!cleaned || cleaned.length < 2) return null;
+
+    let artist = decodeEntitiesSafe(channel || '')
+        .replace(/\s*-\s*Topic$/i, '')
+        .replace(/\b(VEVO|Official|Music|Records|T-Series|Sony Music India|Zee Music Company|Speed Records|YRF)\b/gi, '')
+        .trim();
+
+    let title = cleaned;
+    if (cleaned.includes(' - ')) {
+        const parts = cleaned.split(' - ').map(p => p.trim()).filter(Boolean);
+        if (parts.length >= 2) {
+            if (!artist) artist = parts[0];
+            title = parts[1];
+        }
+    }
+
+    const searchTitle = title.replace(/\s*(ft\.|feat\.|featuring)\s+.*$/i, '').trim();
+    return {
+        title: searchTitle || cleaned,
+        artist: artist || '',
+        query: artist ? `${searchTitle} ${artist}` : searchTitle
+    };
+}
+
 let ytUpNextQueue = JSON.parse(localStorage.getItem('am_locked_yt_queue_v1') || '[]');
+
 let ytUpNextLoading = false;
 let lastYtSeedTitle = '';
 const ytSmartPlayedHistory = new Set();
@@ -2132,9 +2262,6 @@ function openSearchStack() {
         if(input) input.focus(); 
     }, 50);
 }
-
-// 1. UNIFIED HYBRID SEARCH LOGIC (Cloud + Drive + Live JioSaavn 320k + Audius)
-let hybridSearchSeq = 0;
 
 // 1. UNIFIED HYBRID SEARCH LOGIC (Cloud + Live JioSaavn 320k + Audius)
 let hybridSearchSeq = 0;
