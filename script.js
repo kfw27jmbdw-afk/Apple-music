@@ -4642,9 +4642,28 @@ setInterval(() => {
     const style = document.createElement('style');
     style.id = 'am-liquid-dock-styles';
     style.textContent = `
-        #tab-stack, #search-stack, .bottom-nav-container {
+             #tab-stack, #search-stack, .bottom-nav-container, .bottom-nav, nav.bottom-bar, .nav-container {
             display: none !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            border: none !important;
+            pointer-events: none !important;
         }
+
+        html, body {
+            background: #000000 !important;
+            height: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+
+        #home-screen, #playlist-screen, #library-screen {
+            min-height: 100vh !important;
+            height: 100vh !important;
+            padding-bottom: 150px !important;
+            box-sizing: border-box !important;
+        }
+
 
         #am-liquid-glass-dock-wrap {
             position: fixed;
@@ -4954,27 +4973,38 @@ setInterval(() => {
     let ambientVersion = 1;
     let lastAmbientImg = '';
 
-    function paintAmbientGlassTexture(imgUrl = null) {
+        function paintAmbientGlassTexture(imgUrl = null) {
         const g = ambientCtx.createLinearGradient(0, 0, 512, 512);
-        g.addColorStop(0, '#1c1c24');
-        g.addColorStop(0.45, '#2b1620');
-        g.addColorStop(1, '#10141f');
+        g.addColorStop(0, '#3a1c32');
+        g.addColorStop(0.5, '#1e2a4a');
+        g.addColorStop(1, '#4a192c');
         ambientCtx.fillStyle = g;
         ambientCtx.fillRect(0, 0, 512, 512);
 
-        if (imgUrl) {
+        // Library ke top 4 album covers ka mosaic banao taaki scroll karne par real covers refract hon
+        const thumbs = (typeof playlist !== 'undefined' ? playlist : [])
+            .map(s => s && s.img)
+            .filter(Boolean)
+            .slice(0, 4);
+
+        const listToDraw = imgUrl ? [imgUrl, ...thumbs.filter(u => u !== imgUrl)].slice(0, 4) : thumbs;
+
+        listToDraw.forEach((src, i) => {
             const img = new Image();
             img.crossOrigin = 'Anonymous';
             img.onload = () => {
-                ambientCtx.globalAlpha = 0.55;
-                ambientCtx.drawImage(img, 0, 0, 512, 512);
+                const x = (i % 2) * 256;
+                const y = Math.floor(i / 2) * 256;
+                ambientCtx.globalAlpha = 0.85;
+                ambientCtx.drawImage(img, x, y, 256, 256);
                 ambientCtx.globalAlpha = 1.0;
                 ambientVersion++;
             };
-            img.src = imgUrl;
-        }
+            img.src = src;
+        });
         ambientVersion++;
     }
+
     paintAmbientGlassTexture();
 
     function attachRefractiveGlass(shellEl, hasInnerPill = false) {
