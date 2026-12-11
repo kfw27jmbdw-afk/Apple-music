@@ -374,117 +374,16 @@ const INVIDIOUS_YT_MIRRORS = [
     'https://invidious.nerdvpn.de'
 ];
 
-let ytUpNextQueue = [];
+let ytUpNextQueue = JSON.parse(localStorage.getItem('am_locked_yt_queue_v1') || '[]');
 let ytUpNextLoading = false;
 let lastYtSeedTitle = '';
-
-async function fetchJsonWithTimeout(url, ms = 6000) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), ms);
-    try {
-        const res = await fetch(url, { signal: ctrl.signal });
-        clearTimeout(timer);
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return await res.json();
-    } catch (e) {
-        clearTimeout(timer);
-        throw e;
-    }
-}
-
-function decodeEntitiesSafe(str) {
-    if (!str) return '';
-    const t = document.createElement('textarea');
-    t.innerHTML = str;
-    return t.value;
-}
-
-async function searchJioSaavnTracks(query, limit = 15) {
-    for (const base of SAAVN_MIRRORS) {
-        try {
-            const json = await fetchJsonWithTimeout(`${base}?query=${encodeURIComponent(query)}&limit=${limit}`, 6000);
-            const list = json?.data?.results || json?.results || [];
-            if (!Array.isArray(list) || list.length === 0) continue;
-
-            return list.map(item => {
-                const downloads = item.downloadUrl || [];
-                const bestAudio = downloads.find(d => d.quality === '320kbps')
-                    || downloads.find(d => d.quality === '160kbps')
-                    || downloads[downloads.length - 1];
-                const images = item.image || [];
-                const bestImg = images.find(i => i.quality === '500x500') || images[images.length - 1];
-                const artists = item.artists?.primary?.map(a => a.name).join(', ')
-                    || item.primaryArtists || 'JioSaavn Artist';
-
-                return {
-                    name: decodeEntitiesSafe(item.name || item.title || 'Untitled'),
-                    artist: decodeEntitiesSafe(artists),
-                    url: bestAudio?.url || bestAudio?.link || '',
-                    img: bestImg?.url || bestImg?.link || defaultImg,
-                    isHybrid: true,
-                    hybridSource: 'JioSaavn 320k',
-                    saavnId: item.id
-                };
-            }).filter(s => s.url);
-        } catch (e) {}
-    }
-    return [];
-}
-
-async function searchAudiusTracks(query, limit = 8) {
-    for (const node of AUDIUS_MIRRORS) {
-        try {
-            const json = await fetchJsonWithTimeout(`${node}/v1/tracks/search?query=${encodeURIComponent(query)}&limit=${limit}&app_name=AppleMusicPro`, 5500);
-            const list = json?.data || [];
-            if (!Array.isArray(list)) continue;
-
-            return list.map(t => ({
-                name: t.title || 'Untitled',
-                artist: t.user?.name || 'Audius Artist',
-                url: `${node}/v1/tracks/${t.id}/stream?app_name=AppleMusicPro`,
-                img: t.artwork?.['480x480'] || t.artwork?.['150x150'] || defaultImg,
-                isHybrid: true,
-                hybridSource: 'Audius'
-            }));
-        } catch (e) {}
-    }
-    return [];
-}
-
-function cleanYtTitleForSaavn(rawTitle, channel = '') {
-    if (!rawTitle) return null;
-    let cleaned = decodeEntitiesSafe(rawTitle)
-        .replace(/[\(\[\{](official\s*(music\s*)?video|official\s*audio|lyrical(\s*video)?|full\s*(video\s*)?song|4k|hd|8k|visualizer|live|remix|bass\s*boosted|slowed\s*\+?\s*reverb|audio|video|status|teaser|trailer|promo)[\)\]\}]/gi, '')
-        .replace(/\|.*$/g, '')
-        .replace(/\b(official\s*video|official\s*audio|full\s*song|lyrical\s*video|hd\s*video|4k\s*video)\b/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-    if (!cleaned || cleaned.length < 2) return null;
-
-    let artist = decodeEntitiesSafe(channel || '')
-        .replace(/\s*-\s*Topic$/i, '')
-        .replace(/\b(VEVO|Official|Music|Records|T-Series|Sony Music India|Zee Music Company|Speed Records|YRF)\b/gi, '')
-        .trim();
-
-    let title = cleaned;
-    if (cleaned.includes(' - ')) {
-        const parts = cleaned.split(' - ').map(p => p.trim()).filter(Boolean);
-        if (parts.length >= 2) {
-            if (!artist) artist = parts[0];
-            title = parts[1];
-        }
-    }
-
-    const searchTitle = title.replace(/\s*(ft\.|feat\.|featuring)\s+.*$/i, '').trim();
-    return {
-        title: searchTitle || cleaned,
-        artist: artist || '',
-        query: artist ? `${searchTitle} ${artist}` : searchTitle
-    };
-}
-
 const ytSmartPlayedHistory = new Set();
+
+function saveLockedSmartQueue() {
+    try {
+        localStorage.setItem('am_locked_yt_queue_v1', JSON.stringify(ytUpNextQueue));
+    } catch (e) {}
+}
 
 function normalizeTrackTitleForHistory(title) {
     return (title || '')
@@ -494,25 +393,45 @@ function normalizeTrackTitleForHistory(title) {
         .trim();
 }
 
+function getCleanSearchSeedForSong(song) {
+    const cleanTitle = (song.name || '')
+        .replace(/\(.*?\)|\[.*?\]/g, '')
+        .replace(/_/g, ' ')
+        .trim();
+    const rawArtist = (song.artist || '').trim();
+    const validArtist = (!rawArtist || /cloud\s*source|unknown|local\s*storage|google\s*drive/i.test(rawArtist))
+        ? ''
+        : rawArtist.split(',')[0].trim();
+    return {
+        cleanTitle,
+        validArtist,
+        searchQuery: validArtist ? `${cleanTitle} ${validArtist}` : cleanTitle
+    };
+}
+
 async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
     if (!song || ytUpNextLoading) return;
-    const seedKey = `${song.name}__${song.artist}__${appendMode ? 'append' : 'fresh'}`;
-    if (!appendMode && lastYtSeedTitle === seedKey && ytUpNextQueue.length > 0) return;
+
+    // Agar fresh list chahiye aur queue already locked hai toh mat chhedo
+    if (!appendMode && ytUpNextQueue.length > 0 && window.__smartQueueLocked) {
+        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+        return;
+    }
 
     ytUpNextLoading = true;
-    lastYtSeedTitle = seedKey;
+    if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
 
-    // Current song ko history mein mark karo taaki repeat na ho
     const currNorm = normalizeTrackTitleForHistory(song.name);
     if (currNorm) ytSmartPlayedHistory.add(currNorm);
 
-    const searchQuery = `${song.name} ${song.artist} song`;
+    const { cleanTitle, validArtist, searchQuery } = getCleanSearchSeedForSong(song);
     let rawList = [];
 
+    // 1. Optional YouTube Data API v3
     const ytKey = localStorage.getItem('yt_api_key') || '';
     if (ytKey) {
         try {
-            const ytRes = await fetchJsonWithTimeout(`https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=15&q=${encodeURIComponent(searchQuery)}&key=${encodeURIComponent(ytKey)}`, 5500);
+            const ytRes = await fetchJsonWithTimeout(`https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=15&q=${encodeURIComponent(searchQuery + ' song')}&key=${encodeURIComponent(ytKey)}`, 5500);
             rawList = (ytRes?.items || []).map(it => ({
                 title: it.snippet?.title || '',
                 channel: it.snippet?.channelTitle || ''
@@ -520,14 +439,15 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
         } catch (e) {}
     }
 
+    // 2. Piped YouTube Graph Mirrors
     if (rawList.length === 0) {
         for (const mirror of PIPED_YT_MIRRORS) {
             try {
-                const sJson = await fetchJsonWithTimeout(`${mirror}/search?q=${encodeURIComponent(searchQuery)}&filter=music_songs`, 5000);
+                const sJson = await fetchJsonWithTimeout(`${mirror}/search?q=${encodeURIComponent(searchQuery + ' audio')}&filter=music_songs`, 4500);
                 const first = (sJson?.items || []).find(i => i.url && i.url.includes('/watch?v='));
                 const vid = first?.url?.split('v=')[1]?.split('&')[0];
                 if (!vid) continue;
-                const stJson = await fetchJsonWithTimeout(`${mirror}/streams/${vid}`, 5000);
+                const stJson = await fetchJsonWithTimeout(`${mirror}/streams/${vid}`, 4500);
                 const rel = stJson?.relatedStreams || [];
                 if (rel.length > 0) {
                     rawList = rel.slice(0, 18).map(r => ({ title: r.title || '', channel: r.uploaderName || '' }));
@@ -537,13 +457,14 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
         }
     }
 
+    // 3. Invidious YouTube Graph Mirrors
     if (rawList.length === 0) {
         for (const mirror of INVIDIOUS_YT_MIRRORS) {
             try {
-                const sList = await fetchJsonWithTimeout(`${mirror}/api/v1/search?q=${encodeURIComponent(searchQuery)}&type=video`, 5000);
+                const sList = await fetchJsonWithTimeout(`${mirror}/api/v1/search?q=${encodeURIComponent(searchQuery + ' song')}&type=video`, 4500);
                 const first = Array.isArray(sList) ? sList[0] : null;
                 if (!first?.videoId) continue;
-                const vMeta = await fetchJsonWithTimeout(`${mirror}/api/v1/videos/${first.videoId}`, 5000);
+                const vMeta = await fetchJsonWithTimeout(`${mirror}/api/v1/videos/${first.videoId}`, 4500);
                 const recs = vMeta?.recommendedVideos || [];
                 if (recs.length > 0) {
                     rawList = recs.slice(0, 18).map(r => ({ title: r.title || '', channel: r.author || '' }));
@@ -553,23 +474,46 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
         }
     }
 
-    if (rawList.length === 0 && song.saavnId) {
-        for (const base of SAAVN_MIRRORS) {
-            try {
-                const root = base.replace('/search/songs', '');
-                const sg = await fetchJsonWithTimeout(`${root}/songs/${song.saavnId}/suggestions?limit=15`, 5000);
-                if (Array.isArray(sg?.data) && sg.data.length > 0) {
-                    rawList = sg.data.map(it => ({
-                        title: it.name || it.title || '',
-                        channel: it.artists?.primary?.[0]?.name || song.artist
-                    }));
-                    break;
-                }
-            } catch (e) {}
+    // 4. Guaranteed JioSaavn Engine Fallback (Works for Cloudinary, Drive & JioSaavn!)
+    if (rawList.length === 0) {
+        let targetSaavnId = song.saavnId || null;
+        let resolvedArtist = validArtist;
+
+        if (!targetSaavnId) {
+            const seedMatches = await searchJioSaavnTracks(searchQuery, 2);
+            if (seedMatches[0]) {
+                targetSaavnId = seedMatches[0].saavnId;
+                if (!resolvedArtist) resolvedArtist = seedMatches[0].artist.split(',')[0].trim();
+            }
+        }
+
+        if (targetSaavnId) {
+            for (const base of SAAVN_MIRRORS) {
+                try {
+                    const root = base.replace('/search/songs', '');
+                    const sg = await fetchJsonWithTimeout(`${root}/songs/${targetSaavnId}/suggestions?limit=15`, 5000);
+                    if (Array.isArray(sg?.data) && sg.data.length > 0) {
+                        rawList = sg.data.map(it => ({
+                            title: it.name || it.title || '',
+                            channel: it.artists?.primary?.[0]?.name || resolvedArtist
+                        }));
+                        break;
+                    }
+                } catch (e) {}
+            }
+        }
+
+        if (rawList.length === 0) {
+            const fallbackQuery = resolvedArtist ? `${resolvedArtist} hit songs` : `${cleanTitle} hits`;
+            const saavnFallback = await searchJioSaavnTracks(fallbackQuery, 15);
+            rawList = saavnFallback.map(t => ({
+                title: t.name,
+                channel: t.artist,
+                preResolved: t
+            }));
         }
     }
 
-    // Already queued + already played sabko block list mein dalo
     const blockedNorms = new Set(ytSmartPlayedHistory);
     ytUpNextQueue.forEach(qItem => {
         const n = normalizeTrackTitleForHistory(qItem.title);
@@ -578,7 +522,10 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
 
     const newlyAdded = [];
     for (const item of rawList) {
-        const parsed = cleanYtTitleForSaavn(item.title, item.channel);
+        const parsed = item.preResolved
+            ? { title: item.preResolved.name, artist: item.preResolved.artist, query: `${item.preResolved.name} ${item.preResolved.artist}`, resolvedTrack: item.preResolved, img: item.preResolved.img }
+            : cleanYtTitleForSaavn(item.title, item.channel);
+
         if (!parsed) continue;
         const norm = normalizeTrackTitleForHistory(parsed.title);
         if (!norm || blockedNorms.has(norm)) continue;
@@ -595,13 +542,15 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
         ytUpNextQueue = newlyAdded;
     }
 
+    window.__smartQueueLocked = true;
+    saveLockedSmartQueue();
     ytUpNextLoading = false;
-    console.log(` Smart Shuffle ${appendMode ? 'appended' : 'queued'} ${newlyAdded.length} songs (Total: ${ytUpNextQueue.length})`);
 
     if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
 
-    // SAARE naye 10 songs ki cover art & 320k stream background mein pre-load karo
+    // Background mein saare naye songs ki cover art aur 320kbps stream pre-load karo
     Promise.allSettled(newlyAdded.map(async (item) => {
+        if (item.resolvedTrack) return;
         const matches = await searchJioSaavnTracks(item.query, 1);
         if (matches[0]) {
             item.resolvedTrack = matches[0];
@@ -609,24 +558,25 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
             item.artist = matches[0].artist || item.artist;
         }
     })).then(() => {
+        saveLockedSmartQueue();
         if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
     });
 }
 
-
-
 async function playNextFromYouTubeBrain() {
     const currentSong = playlist[currentIndex];
     if (ytUpNextQueue.length === 0 && currentSong) {
-        await fetchYouTubeBrainSuggestions(currentSong);
+        window.__smartQueueLocked = false;
+        await fetchYouTubeBrainSuggestions(currentSong, false);
     }
 
     while (ytUpNextQueue.length > 0) {
         const nextItem = ytUpNextQueue.shift();
+        saveLockedSmartQueue();
         if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
 
         if (typeof showTempMessage === 'function') {
-            showTempMessage(` Smart Shuffle → JioSaavn: ${nextItem.title}`);
+            showTempMessage(` Smart Shuffle: ${nextItem.title}`);
         }
 
         const picked = nextItem.resolvedTrack
@@ -642,12 +592,14 @@ async function playNextFromYouTubeBrain() {
                 renderPlaylist();
             }
             currentIndex = existingIdx;
+            window.__playingFromSmartQueue = true;
             loadSong(currentIndex);
             return true;
         }
     }
     return false;
 }
+
 
 
 
@@ -1236,13 +1188,16 @@ SongMindEngine.ensureTag(s);
         audio.play().then(() => updatePlayIcons(true)).catch(() => updatePlayIcons(false));
 
         // Agar YT Brain mode active hai toh background mein YouTube se Up Next fetch karo
-                                if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart') {
+                                        if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart') {
             const playedNorm = normalizeTrackTitleForHistory(s.name);
             if (playedNorm) ytSmartPlayedHistory.add(playedNorm);
 
             if (window.__playingFromSmartQueue) {
+                // Queue se hi agla gaana chala hai -> Purani queue bilkul mat todna!
                 window.__playingFromSmartQueue = false;
-                // Jaise hi 5 gaane baj jayein (queue mein <= 5 bachen), agle 10 similar gaane append karo!
+                window.__smartQueueLocked = true;
+
+                // Jab queue mein sirf 5 ya kam gaane bache hon, toh last song ke hisab se 10 aur add karo
                 if (ytUpNextQueue.length <= 5) {
                     const lastInQueue = ytUpNextQueue[ytUpNextQueue.length - 1];
                     const seedTrack = lastInQueue
@@ -1251,15 +1206,14 @@ SongMindEngine.ensureTag(s);
                     fetchYouTubeBrainSuggestions(seedTrack, true);
                 }
             } else {
+                // User ne bahar (Search / Library / Playlist) se bilkul naya gaana click kiya hai!
+                window.__smartQueueLocked = false;
                 ytUpNextQueue = [];
-                lastYtSeedTitle = '';
+                saveLockedSmartQueue();
                 fetchYouTubeBrainSuggestions(s, false);
             }
         }
-
         if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
-
-
 
         // Next song sequence
         audio.onended = () => nextSong();
@@ -4330,9 +4284,11 @@ function openAppleQueueDrawer() {
         pScreen.appendChild(drawer);
     }
 
-    if (playerQueueMode === 'smart' && ytUpNextQueue.length === 0 && playlist[currentIndex]) {
-        fetchYouTubeBrainSuggestions(playlist[currentIndex]);
+        if (playerQueueMode === 'smart' && ytUpNextQueue.length === 0 && !ytUpNextLoading && playlist[currentIndex]) {
+        window.__smartQueueLocked = false;
+        fetchYouTubeBrainSuggestions(playlist[currentIndex], false);
     }
+
 
     drawer.dataset.open = 'true';
     drawer.style.cssText = `
@@ -4373,6 +4329,11 @@ async function playQueueDrawerItem(type, index) {
         const item = ytUpNextQueue[index];
         if (!item) return;
         ytUpNextQueue.splice(index, 1);
+                const item = ytUpNextQueue[index];
+        if (!item) return;
+        ytUpNextQueue.splice(index, 1);
+        saveLockedSmartQueue();
+
         if (typeof showTempMessage === 'function') showTempMessage(` Playing: ${item.title}`);
         const picked = item.resolvedTrack
             || (await searchJioSaavnTracks(item.query, 3))[0]
