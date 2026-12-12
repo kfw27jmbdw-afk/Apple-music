@@ -4633,16 +4633,19 @@ setInterval(() => {
     }
 }, 500);
 /* ============================================================================
-    LIQUID GLASS MORPHING DOCK (WEBGL2 OPTICAL REFRACTION + APP WIRING)
+    LIQUID GLASS MORPHING DOCK (LIVE SCREEN REFRACTION + SCROLL SYNC)
    ============================================================================ */
 (function initAppleMusicLiquidDock() {
-    if (document.getElementById('am-liquid-glass-dock-wrap')) return;
+    const oldWrap = document.getElementById('am-liquid-glass-dock-wrap');
+    if (oldWrap) oldWrap.remove();
+    const oldStyle = document.getElementById('am-liquid-dock-styles');
+    if (oldStyle) oldStyle.remove();
 
     // 1. Inject Liquid Glass Dock CSS
     const style = document.createElement('style');
     style.id = 'am-liquid-dock-styles';
     style.textContent = `
-             #tab-stack, #search-stack, .bottom-nav-container, .bottom-nav, nav.bottom-bar, .nav-container {
+        #tab-stack, #search-stack, .bottom-nav-container, .bottom-nav, nav.bottom-bar, .nav-container {
             display: none !important;
             background: transparent !important;
             box-shadow: none !important;
@@ -4663,7 +4666,6 @@ setInterval(() => {
             padding-bottom: 150px !important;
             box-sizing: border-box !important;
         }
-
 
         #am-liquid-glass-dock-wrap {
             position: fixed;
@@ -4695,15 +4697,13 @@ setInterval(() => {
             height: 54px;
             border-radius: 9999px;
             overflow: hidden;
-            border: 0.5px solid rgba(255, 255, 255, 0.34);
-            background: rgba(24, 24, 28, 0.55);
-            backdrop-filter: blur(22px) saturate(180%);
-            -webkit-backdrop-filter: blur(22px) saturate(180%);
+            border: 0.5px solid rgba(255, 255, 255, 0.36);
+            background: transparent;
             box-shadow:
-                0 14px 34px rgba(0, 0, 0, 0.55),
-                0 2px 8px rgba(0, 0, 0, 0.35),
-                inset 0 0.5px 0.5px rgba(255, 255, 255, 0.72),
-                inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.2);
+                0 14px 34px rgba(0, 0, 0, 0.65),
+                0 2px 8px rgba(0, 0, 0, 0.4),
+                inset 0 0.5px 0.5px rgba(255, 255, 255, 0.78),
+                inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.24);
             transform: translateZ(0);
             transition: flex 0.42s cubic-bezier(0.22, 1, 0.36, 1),
                         width 0.42s cubic-bezier(0.22, 1, 0.36, 1),
@@ -4718,7 +4718,6 @@ setInterval(() => {
             z-index: 0;
             pointer-events: none;
             display: block;
-            opacity: 0.88;
         }
 
         .am-tabs-shell {
@@ -4742,11 +4741,11 @@ setInterval(() => {
             left: 0;
             height: calc(100% - 8px);
             border-radius: 9999px;
-            background: rgba(255, 255, 255, 0.12);
-            border: 0.5px solid rgba(255, 255, 255, 0.52);
+            background: transparent;
+            border: 0.5px solid rgba(255, 255, 255, 0.58);
             box-shadow:
-                0 3px 12px rgba(0, 0, 0, 0.28),
-                inset 0 0.5px 0.5px rgba(255, 255, 255, 0.9),
+                0 3px 12px rgba(0, 0, 0, 0.3),
+                inset 0 0.5px 0.5px rgba(255, 255, 255, 0.92),
                 inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.25);
             pointer-events: none;
             z-index: 1;
@@ -4793,7 +4792,7 @@ setInterval(() => {
             outline: none;
             white-space: nowrap;
             -webkit-tap-highlight-color: transparent;
-            text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+            text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
             transition: color 0.22s ease, transform 0.14s ease;
         }
 
@@ -4810,7 +4809,7 @@ setInterval(() => {
             width: 17px;
             height: 17px;
             flex-shrink: 0;
-            filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.5));
+            filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6));
             transition: stroke 0.22s ease;
         }
 
@@ -4958,61 +4957,114 @@ setInterval(() => {
             display: inline-flex;
         }
 
-        /* Mini player ko Liquid Glass Dock ke theek upar adjust karo */
         #mini-player {
             bottom: calc(max(14px, env(safe-area-inset-bottom)) + 64px) !important;
         }
     `;
     document.head.appendChild(style);
 
-    // 2. Dynamic Ambient Texture for WebGL2 Optical Refraction
+    // 2. Live DOM Snapshot Texture (Captures real cards/text/artwork behind the bar WITHOUT tainting WebGL!)
     const ambientCanvas = document.createElement('canvas');
     ambientCanvas.width = 512;
     ambientCanvas.height = 512;
     const ambientCtx = ambientCanvas.getContext('2d');
     let ambientVersion = 1;
-    let lastAmbientImg = '';
 
-        function paintAmbientGlassTexture(imgUrl = null) {
-        const g = ambientCtx.createLinearGradient(0, 0, 512, 512);
-        g.addColorStop(0, '#3a1c32');
-        g.addColorStop(0.5, '#1e2a4a');
-        g.addColorStop(1, '#4a192c');
-        ambientCtx.fillStyle = g;
+    function drawRoundedBox(ctx, x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+        ctx.fill();
+    }
+
+    function paintLiveSceneSnapshot() {
+        const vw = Math.max(1, window.innerWidth);
+        const vh = Math.max(1, window.innerHeight);
+        const sx = 512 / vw;
+        const sy = 512 / vh;
+
+        // Pure OLED black base + subtle ambient glow
+        ambientCtx.fillStyle = '#050507';
         ambientCtx.fillRect(0, 0, 512, 512);
 
-        // Library ke top 4 album covers ka mosaic banao taaki scroll karne par real covers refract hon
-        const thumbs = (typeof playlist !== 'undefined' ? playlist : [])
-            .map(s => s && s.img)
-            .filter(Boolean)
-            .slice(0, 4);
+        // Scan visible album cards & song rows currently on screen
+        const visibleCards = document.querySelectorAll('.home-card, .song-item, .playlist-card');
+        let drewAnything = false;
 
-        const listToDraw = imgUrl ? [imgUrl, ...thumbs.filter(u => u !== imgUrl)].slice(0, 4) : thumbs;
+        visibleCards.forEach((el) => {
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0 || rect.bottom < 0 || rect.top > vh) return;
+            drewAnything = true;
 
-        listToDraw.forEach((src, i) => {
-            const img = new Image();
-            img.crossOrigin = 'Anonymous';
-            img.onload = () => {
-                const x = (i % 2) * 256;
-                const y = Math.floor(i / 2) * 256;
-                ambientCtx.globalAlpha = 0.85;
-                ambientCtx.drawImage(img, x, y, 256, 256);
-                ambientCtx.globalAlpha = 1.0;
-                ambientVersion++;
-            };
-            img.src = src;
+            const x = rect.left * sx;
+            const y = rect.top * sy;
+            const w = rect.width * sx;
+            const h = rect.height * sy;
+
+            // Card container subtle light edge
+            ambientCtx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+            drawRoundedBox(ambientCtx, x, y, w, h, 8);
+
+            // Draw the actual loaded <img> element directly (same-origin / already-decoded DOM element never taints!)
+            const imgEl = el.querySelector('img');
+            if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+                const ir = imgEl.getBoundingClientRect();
+                try {
+                    ambientCtx.save();
+                    ambientCtx.beginPath();
+                    ambientCtx.roundRect(ir.left * sx, ir.top * sy, ir.width * sx, ir.height * sy, 6);
+                    ambientCtx.clip();
+                    ambientCtx.drawImage(imgEl, ir.left * sx, ir.top * sy, ir.width * sx, ir.height * sy);
+                    ambientCtx.restore();
+                } catch (e) {
+                    // Fallback vibrant gradient block if browser blocks image readback
+                    const g = ambientCtx.createLinearGradient(ir.left * sx, ir.top * sy, (ir.left + ir.width) * sx, (ir.top + ir.height) * sy);
+                    g.addColorStop(0, '#ff3b30');
+                    g.addColorStop(0.5, '#5856d6');
+                    g.addColorStop(1, '#00c7be');
+                    ambientCtx.fillStyle = g;
+                    drawRoundedBox(ambientCtx, ir.left * sx, ir.top * sy, ir.width * sx, ir.height * sy, 6);
+                }
+            }
+
+            // Simulate white song title & grey artist text bars so text refracts under the glass
+            const titleEl = el.querySelector('h4, p');
+            if (titleEl) {
+                const tr = titleEl.getBoundingClientRect();
+                ambientCtx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+                drawRoundedBox(ambientCtx, tr.left * sx, tr.top * sy + 2, Math.min(tr.width * sx * 0.85, w - 8), 4, 2);
+            }
         });
+
+        // Section headings ("Recently Played", "Made For You", "Sad")
+        document.querySelectorAll('h1, h2').forEach((h) => {
+            const hr = h.getBoundingClientRect();
+            if (hr.width <= 0 || hr.bottom < 0 || hr.top > vh) return;
+            ambientCtx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+            drawRoundedBox(ambientCtx, hr.left * sx, hr.top * sy + 4, Math.min(hr.width * sx * 0.6, 220), 7, 3);
+        });
+
+        if (!drewAnything) {
+            const g = ambientCtx.createLinearGradient(0, 0, 512, 512);
+            g.addColorStop(0, '#ff2a85');
+            g.addColorStop(0.5, '#3a7bd5');
+            g.addColorStop(1, '#00d2ff');
+            ambientCtx.fillStyle = g;
+            ambientCtx.fillRect(0, 0, 512, 512);
+        }
+
         ambientVersion++;
     }
 
-    paintAmbientGlassTexture();
+    // Re-capture whenever user scrolls inside any tab screen or switches tabs
+    setInterval(paintLiveSceneSnapshot, 120);
+    document.addEventListener('scroll', paintLiveSceneSnapshot, true);
 
     function attachRefractiveGlass(shellEl, hasInnerPill = false) {
         const canvas = document.createElement('canvas');
         canvas.className = 'am-glass-canvas';
         shellEl.insertBefore(canvas, shellEl.firstChild);
 
-        const gl = canvas.getContext('webgl2', { antialias: true, alpha: true });
+        const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
         if (!gl) return () => {};
 
         const vs = `#version 300 es
@@ -5026,7 +5078,6 @@ setInterval(() => {
             uniform vec2 u_size;
             uniform vec2 u_origin;
             uniform vec2 u_viewport;
-            uniform vec2 u_pan;
             uniform vec4 u_pill;
             uniform float u_hasPill;
             out vec4 fragColor;
@@ -5038,9 +5089,8 @@ setInterval(() => {
             }
 
             vec3 sampleBg(vec2 screenPx) {
-                vec2 uv = (screenPx + u_pan) / max(u_viewport, vec2(1.0));
-                vec2 m = abs(mod(uv - 1.0, 2.0) - 1.0);
-                return texture(u_tex, m).rgb;
+                vec2 uv = clamp(screenPx / max(u_viewport, vec2(1.0)), 0.002, 0.998);
+                return texture(u_tex, uv).rgb;
             }
 
             void main() {
@@ -5055,10 +5105,11 @@ setInterval(() => {
                     sdPill(localPx + eps.yx, center, center) - sdPill(localPx - eps.yx, center, center)
                 ) + 1e-5);
 
-                float rimWidth = min(u_size.x, u_size.y) * 0.17;
+                // Crisp optical bezel refraction along the bar edges
+                float rimWidth = min(u_size.x, u_size.y) * 0.22;
                 float rim = smoothstep(-rimWidth, 0.0, dOuter);
-                float bend = rim * rim * rim;
-                vec2 offset = -gradOuter * (bend * 22.0) + (center - localPx) * 0.035;
+                float bend = rim * rim;
+                vec2 offset = -gradOuter * (bend * 32.0) + (center - localPx) * 0.05;
 
                 float inPill = 0.0;
                 float pillHighlight = 0.0;
@@ -5070,18 +5121,19 @@ setInterval(() => {
                             sdPill(localPx + eps.xy, u_pill.xy, u_pill.zw) - sdPill(localPx - eps.xy, u_pill.xy, u_pill.zw),
                             sdPill(localPx + eps.yx, u_pill.xy, u_pill.zw) - sdPill(localPx - eps.yx, u_pill.xy, u_pill.zw)
                         ) + 1e-5);
-                        float rimP = smoothstep(-u_pill.w * 0.28, 0.0, dPill);
-                        float bendP = rimP * rimP * rimP;
-                        offset += -gradPill * (bendP * 18.0) + (u_pill.xy - localPx) * 0.06;
-                        pillHighlight = smoothstep(-2.0, 0.0, dPill) * 0.28;
+                        float rimP = smoothstep(-u_pill.w * 0.34, 0.0, dPill);
+                        float bendP = rimP * rimP;
+                        offset += -gradPill * (bendP * 24.0) + (u_pill.xy - localPx) * 0.08;
+                        pillHighlight = smoothstep(-2.0, 0.0, dPill) * 0.32;
                     }
                 }
 
+                // RGB chromatic dispersion + light frosted blur so refracted cards stay crisp & recognizable
                 vec3 col = vec3(0.0);
-                float disp = 1.18;
+                float disp = 1.24;
                 for (int i = -1; i <= 1; i++) {
                     for (int j = -1; j <= 1; j++) {
-                        vec2 jit = vec2(float(i), float(j)) * 1.4;
+                        vec2 jit = vec2(float(i), float(j)) * 1.1;
                         float r = sampleBg(screenPx + offset * disp + jit).r;
                         float g = sampleBg(screenPx + offset + jit).g;
                         float b = sampleBg(screenPx + offset / disp + jit).b;
@@ -5089,9 +5141,13 @@ setInterval(() => {
                     }
                 }
                 col /= 9.0;
-                col = mix(col, vec3(1.0), 0.07 + inPill * 0.12);
-                col += vec3(smoothstep(-2.2, 0.0, dOuter) * 0.24 + pillHighlight);
-                fragColor = vec4(col, 0.92);
+
+                // Subtle glass sheen + bright hairline rim reflection
+                col = mix(col, vec3(1.0), 0.06 + inPill * 0.10);
+                float topSheen = smoothstep(u_size.y * 0.45, 0.0, localPx.y) * 0.09;
+                col += vec3(topSheen + smoothstep(-2.2, 0.0, dOuter) * 0.28 + pillHighlight);
+
+                fragColor = vec4(col, 1.0);
             }
         `;
 
@@ -5119,18 +5175,17 @@ setInterval(() => {
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
         const uSize = gl.getUniformLocation(prog, 'u_size');
         const uOrigin = gl.getUniformLocation(prog, 'u_origin');
         const uViewport = gl.getUniformLocation(prog, 'u_viewport');
-        const uPan = gl.getUniformLocation(prog, 'u_pan');
         const uPill = gl.getUniformLocation(prog, 'u_pill');
         const uHasPill = gl.getUniformLocation(prog, 'u_hasPill');
         let uploadedVersion = -1;
 
-        return function draw(panX, panY, pillRect, showPill) {
+        return function draw(pillRect, showPill) {
             const rect = shellEl.getBoundingClientRect();
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
             const w = Math.max(1, Math.round(rect.width * dpr));
@@ -5151,7 +5206,6 @@ setInterval(() => {
             gl.uniform2f(uSize, w, h);
             gl.uniform2f(uOrigin, rect.left * dpr, rect.top * dpr);
             gl.uniform2f(uViewport, window.innerWidth * dpr, window.innerHeight * dpr);
-            gl.uniform2f(uPan, panX * dpr, panY * dpr);
             gl.uniform1f(uHasPill, hasInnerPill && showPill ? 1.0 : 0.0);
 
             if (pillRect) {
@@ -5240,6 +5294,7 @@ setInterval(() => {
         if (triggerSwitch && navObj && typeof switchTab === 'function') {
             switchTab(navObj.appTab);
         }
+        setTimeout(paintLiveSceneSnapshot, 60);
     }
 
     navItems.forEach((item) => {
@@ -5292,7 +5347,6 @@ setInterval(() => {
     wrap.appendChild(dock);
     document.body.appendChild(wrap);
 
-    // 4. Connect Morphing Search to App's Hybrid Search Engine
     function openMorphSearch(e) {
         if (e) e.stopPropagation();
         if (isSearchOpen) return;
@@ -5319,7 +5373,10 @@ setInterval(() => {
         if (legacyInput) legacyInput.value = '';
         if (typeof closeSearchStack === 'function') closeSearchStack();
 
-        setTimeout(() => syncTarget(true), 430);
+        setTimeout(() => {
+            syncTarget(true);
+            paintLiveSceneSnapshot();
+        }, 430);
     }
 
     searchTrigger.addEventListener('click', openMorphSearch);
@@ -5352,39 +5409,34 @@ setInterval(() => {
         dockInput.focus();
     });
 
-    // When user taps a song in search results, collapse dock cleanly
     const origPlayCloud = window.playSelectedCloudSong;
     if (typeof origPlayCloud === 'function') {
         window.playSelectedCloudSong = function(song) {
             origPlayCloud(song);
-            if (isSearchOpen) {
-                isSearchOpen = false;
-                dockInput.value = '';
-                clearBtn.classList.remove('visible');
-                dock.classList.remove('search-open');
-                setTimeout(() => syncTarget(true), 430);
-            }
+            if (isSearchOpen) closeMorphSearch();
+        };
+    }
+
+    const origLoadInSearch = window.loadSong;
+    if (typeof origLoadInSearch === 'function') {
+        window.loadSong = function(idx) {
+            origLoadInSearch(idx);
+            if (isSearchOpen) closeMorphSearch();
         };
     }
 
     updateCollapsedIcon();
+    paintLiveSceneSnapshot();
     requestAnimationFrame(() => syncTarget(true));
     window.addEventListener('resize', () => {
         if (!isSearchOpen) syncTarget(true);
+        paintLiveSceneSnapshot();
     });
 
     const renderTabsGlass = attachRefractiveGlass(tabsShell, true);
     const renderSearchGlass = attachRefractiveGlass(searchShell, false);
 
     function animate() {
-        // Sync current song's cover art into glass refraction texture
-        if (typeof playlist !== 'undefined' && playlist[currentIndex] && playlist[currentIndex].img !== lastAmbientImg) {
-            lastAmbientImg = playlist[currentIndex].img;
-            paintAmbientGlassTexture(lastAmbientImg);
-        }
-
-        const scrollOffset = window.scrollY || document.documentElement.scrollTop || 0;
-
         spring.vx = (spring.vx + (spring.tx - spring.x) * 0.2) * 0.72;
         spring.vw = (spring.vw + (spring.tw - spring.w) * 0.2) * 0.72;
         spring.x += spring.vx;
@@ -5394,12 +5446,10 @@ setInterval(() => {
         indicator.style.transform = `translateX(${spring.x}px)`;
 
         renderTabsGlass(
-            0,
-            scrollOffset * 0.4,
             { cx: spring.x + spring.w * 0.5, halfW: spring.w * 0.5 },
             !isSearchOpen
         );
-        renderSearchGlass(0, scrollOffset * 0.4, null, false);
+        renderSearchGlass(null, false);
 
         requestAnimationFrame(animate);
     }
