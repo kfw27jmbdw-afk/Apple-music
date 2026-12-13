@@ -5146,11 +5146,11 @@ setInterval(() => {
 
     function triggerLiveSnapshot(force = false) {
         const now = performance.now();
-        if (force || now - lastSnapshotTime >= 45) {
+        if (force || now - lastSnapshotTime >= 0) {
             paintLiveSceneSnapshot();
         }
         if (trailingTimer) clearTimeout(trailingTimer);
-        trailingTimer = setTimeout(paintLiveSceneSnapshot, 60);
+        trailingTimer = setTimeout(paintLiveSceneSnapshot, 0);
     }
 
     function scheduleSnapshot(delay = 50) {
@@ -5533,10 +5533,10 @@ setInterval(() => {
                 sdPill(localPx + eps.yx, shell.xy, shell.zw) - sdPill(localPx - eps.yx, shell.xy, shell.zw)
             ) + 1e-5);
 
-            float rimWidth = shell.w * 0.48;
+            float rimWidth = shell.w * 0.08;
             float rim = smoothstep(-rimWidth, 0.0, dOuter);
             float bend = rim * rim;
-            vec2 offset = -gradOuter * (bend * 34.0) + (shell.xy - localPx) * 0.03;
+            vec2 offset = -gradOuter * (bend * 14.0) + (shell.xy - localPx) * 0.03;
 
             float inPill = 0.0;
             float pillHighlight = 0.0;
@@ -5550,13 +5550,13 @@ setInterval(() => {
                     ) + 1e-5);
                     float rimP = smoothstep(-u_pill.w * 0.36, 0.0, dPill);
                     float bendP = rimP * rimP;
-                    offset += (-gradPill * (bendP * 24.0) + (u_pill.xy - localPx) * 0.06) * u_pillAlpha;
+                    offset += (-gradPill * (bendP * 1.0) + (u_pill.xy - localPx) * 0.06) * u_pillAlpha;
                     pillHighlight = smoothstep(-2.0, 0.0, dPill) * 0.28 * u_pillAlpha;
                 }
             }
 
             vec2 screenPx = u_origin + localPx;
-            float blurR = 3.2;
+            float blurR = 10.2;
             float disp = 1.0 + (bend * 0.35);
 
             vec3 c0 = vec3(
