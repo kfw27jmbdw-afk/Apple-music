@@ -348,6 +348,85 @@ async function startCloudSync(forceRetryUnstamped = false) {
 // IMPORTANT: App load par sync start karo (Sirf ek baar rehna chahiye)
 window.addEventListener('load', startCloudSync);
 
+/* ===  RECENT SEARCHED SONGS HISTORY (MAX 15 + CLOUDFLARE SYNC) === */
+let recentSearchedSongs = JSON.parse(localStorage.getItem('am_recent_searched_songs_v1') || '[]');
+
+function addSongToSearchHistory(songObj) {
+    if (!songObj || !songObj.name) return;
+    const entry = {
+        name: songObj.name,
+        artist: songObj.artist || 'Unknown',
+        url: songObj.url || '',
+        img: songObj.img || defaultImg,
+        isHybrid: !!songObj.isHybrid,
+        isCloudinary: !!songObj.isCloudinary,
+        isDrive: !!songObj.isDrive,
+        driveId: songObj.driveId || '',
+        saavnId: songObj.saavnId || ''
+    };
+
+    // Duplicate hatao (same url ya same name+artist)
+    recentSearchedSongs = recentSearchedSongs.filter(item =>
+        (entry.url && item.url) ? item.url !== entry.url : item.name.toLowerCase() !== entry.name.toLowerCase()
+    );
+
+    // Sabse upar dalo aur max 15 rakho (16th aate hi 1st/oldest out)
+    recentSearchedSongs.unshift(entry);
+    if (recentSearchedSongs.length > 15) recentSearchedSongs = recentSearchedSongs.slice(0, 15);
+
+    localStorage.setItem('am_recent_searched_songs_v1', JSON.stringify(recentSearchedSongs));
+
+    // Cloudflare KV Vault mein bhi background save karo
+    fetch(VAULT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ searchHistory: recentSearchedSongs })
+    }).catch(() => {});
+}
+
+// App load par Cloudflare KV se searchHistory bhi sync kar lo
+fetch(`${VAULT_URL}?t=${Date.now()}`)
+    .then(r => r.ok ? r.json() : null)
+    .then(d => {
+        if (d && Array.isArray(d.searchHistory) && d.searchHistory.length > 0) {
+            recentSearchedSongs = d.searchHistory.slice(0, 15);
+            localStorage.setItem('am_recent_searched_songs_v1', JSON.stringify(recentSearchedSongs));
+        }
+    }).catch(() => {});
+
+function renderRecentSearchHistoryTray(tray) {
+    if (!tray) return;
+    if (!recentSearchedSongs || recentSearchedSongs.length === 0) {
+        tray.innerHTML = '<div style="padding:100px 40px; text-align:center; color:#555; font-size:15px; font-weight:500;"> Search JioSaavn, Audius & Cloud...</div>';
+        return;
+    }
+
+    tray.innerHTML = `
+        <div style="padding: 58px 20px 10px 20px; display: flex; justify-content: space-between; align-items: center;">
+            <h2 style="color: #ffffff; font-size: 20px; font-weight: 800; margin: 0; letter-spacing: -0.4px;">Recently Searched</h2>
+            <span onclick="clearRecentSearchHistory()" style="color: #ff3b30; font-size: 13px; font-weight: 600; cursor: pointer;">Clear</span>
+        </div>
+        <div id="recent-search-history-list"></div>
+    `;
+
+    const listEl = document.getElementById('recent-search-history-list');
+    recentSearchedSongs.forEach((song) => {
+        renderSearchRow(song.name, song.artist, song.img || defaultImg, song, 'cloudinary', listEl);
+    });
+}
+
+function clearRecentSearchHistory() {
+    recentSearchedSongs = [];
+    localStorage.setItem('am_recent_searched_songs_v1', '[]');
+    fetch(VAULT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ searchHistory: [] })
+    }).catch(() => {});
+    renderRecentSearchHistoryTray(document.getElementById('global-search-results'));
+}
+
+
 /* ============================================================================
     HYBRID ONLINE ENGINE (JIOSAAVN 320KBPS + AUDIUS + YOUTUBE BRAIN)
    ============================================================================ */
@@ -2278,10 +2357,11 @@ window.handleHybridSearch = async function() {
     const mySeq = ++hybridSearchSeq;
     
     if (!rawQuery || rawQuery.length < 1) {
-        tray.innerHTML = '<div style="padding:100px 40px; text-align:center; color:#444; font-size:15px; font-weight:500;"> Search any song on JioSaavn, Audius & Cloud...</div>';
+        renderRecentSearchHistoryTray(tray);
         subNavs.forEach(nav => nav.style.setProperty('display', 'flex', 'important'));
         return;
     }
+
 
     document.body.classList.add('search-active');
     ['home-screen', 'playlist-screen', 'library-screen'].forEach(id => {
@@ -2393,10 +2473,11 @@ function renderSearchRow(title, artist, img, data, type, target) {
     } else if (type === 'drive') {
         action = `fetchMusicMeta('${data}', '${title.replace(/'/g, "\\'")}')`;
         badge = '📁 Drive';
-    } else {
-        badge = '💿 Library';
-        action = `loadSong(${data}); maximizePlayer();`;
-    }
+  } else {
+      badge = '💿 Library';
+      action = `addSongToSearchHistory(playlist[${data}]); loadSong(${data}); maximizePlayer();`;
+  }
+
 
     div.innerHTML = `
         <div class="song-info-container" onclick="${action}" style="display: flex !important; align-items: center !important; flex: 1 !important; padding: 0px 10px !important; cursor: pointer; min-width: 0;">
@@ -2452,8 +2533,11 @@ function renderSearchRow(title, artist, img, data, type, target) {
 
 
 // 3. CLOUD PLAYBACK EXECUTION
+
 function playSelectedCloudSong(song) {
+    if (typeof addSongToSearchHistory === 'function') addSongToSearchHistory(song);
     let existingIndex = playlist.findIndex(p => p.url === song.url);
+
     
     if (existingIndex === -1) {
         playlist.push(song);
@@ -5308,7 +5392,8 @@ setInterval(() => {
         padding: 20px 0 160px 0 !important;
     `;
 
-        tray.innerHTML = '<div style="padding:100px 40px; text-align:center; color:#666; font-size:15px; font-weight:500;"> Search JioSaavn, Audius & Cloud...</div>';
+        renderRecentSearchHistoryTray(tray);
+
 
         dockInput.focus();
         setTimeout(() => dockInput.focus(), 80);
@@ -5620,6 +5705,3 @@ setInterval(() => {
     }
     requestAnimationFrame(animate);
 })();
-
-
-
