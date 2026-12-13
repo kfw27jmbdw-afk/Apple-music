@@ -549,6 +549,77 @@ async function searchAudiusTracks(query, limit = 8) {
     return [];
 }
 
+/* ===  YOUTUBE + LYRICS LINE SEARCH ENGINE (320KBPS BRIDGE) === */
+async function searchByLyricsOrYouTube(query, limit = 6) {
+    if (!query || query.trim().length < 3) return [];
+    const candidateQueries = [];
+    const seenSeed = new Set();
+
+    const pushSeed = (title, artist = '') => {
+        const clean = cleanYtTitleForSaavn(title, artist);
+        if (!clean || !clean.query) return;
+        const norm = clean.query.toLowerCase().trim();
+        if (!seenSeed.has(norm)) {
+            seenSeed.add(norm);
+            candidateQueries.push(clean.query);
+        }
+    };
+
+    // 1. LRCLIB Lyrics Line Match (Gaane ki beech ki line se exact track)
+    const lrcPromise = fetchJsonWithTimeout(`https://lrclib.net/api/search?q=${encodeURIComponent(query)}`, 4000)
+        .then(list => {
+            if (Array.isArray(list)) {
+                list.slice(0, 4).forEach(item => {
+                    if (item.trackName) pushSeed(item.trackName, item.artistName || '');
+                });
+            }
+        }).catch(() => {});
+
+    // 2. YouTube Graph Search (Piped + Invidious Mirrors)
+    const ytPromise = (async () => {
+        for (const mirror of PIPED_YT_MIRRORS) {
+            try {
+                const json = await fetchJsonWithTimeout(`${mirror}/search?q=${encodeURIComponent(query + ' song')}&filter=music_songs`, 4000);
+                const items = (json?.items || []).filter(i => i.title).slice(0, 5);
+                if (items.length > 0) {
+                    items.forEach(it => pushSeed(it.title, it.uploaderName || ''));
+                    return;
+                }
+            } catch (e) {}
+        }
+        for (const mirror of INVIDIOUS_YT_MIRRORS) {
+            try {
+                const list = await fetchJsonWithTimeout(`${mirror}/api/v1/search?q=${encodeURIComponent(query + ' song')}&type=video`, 4000);
+                if (Array.isArray(list) && list.length > 0) {
+                    list.slice(0, 5).forEach(it => pushSeed(it.title, it.author || ''));
+                    return;
+                }
+            } catch (e) {}
+        }
+    })();
+
+    await Promise.allSettled([lrcPromise, ytPromise]);
+
+    if (candidateQueries.length === 0) return [];
+
+    // 3. YouTube/Lyrics se mile asli gaano ko JioSaavn 320kbps tracks mein resolve karo
+    const resolvedSets = await Promise.all(
+        candidateQueries.slice(0, limit).map(q => searchJioSaavnTracks(q, 1).catch(() => []))
+    );
+
+    const finalTracks = [];
+    const seenUrls = new Set();
+    resolvedSets.flat().forEach(track => {
+        if (track && track.url && !seenUrls.has(track.url)) {
+            seenUrls.add(track.url);
+            track.hybridSource = 'YT Lyrics Match';
+            finalTracks.push(track);
+        }
+    });
+
+    return finalTracks;
+}
+
 function cleanYtTitleForSaavn(rawTitle, channel = '') {
     if (!rawTitle) return null;
     let cleaned = decodeEntitiesSafe(rawTitle)
@@ -2424,14 +2495,21 @@ window.handleHybridSearch = async function() {
     }
 
     try {
-        const [saavnList, audiusList] = await Promise.all([
+
+        const isPhraseQuery = rawQuery.trim().split(/\s+/).length >= 2 || rawQuery.length >= 8;
+
+        const [saavnList, ytLyricsList, audiusList] = await Promise.all([
             searchJioSaavnTracks(rawQuery, 15).catch(() => []),
+            (isPhraseQuery && typeof searchByLyricsOrYouTube === 'function'
+                ? searchByLyricsOrYouTube(rawQuery, 5).catch(() => [])
+                : Promise.resolve([])),
             (typeof searchAudiusTracks === 'function' ? searchAudiusTracks(rawQuery, 6).catch(() => []) : [])
         ]);
 
         if (mySeq !== hybridSearchSeq) return;
 
-        const combinedOnline = [...saavnList, ...audiusList];
+        const combinedOnline = [...saavnList, ...ytLyricsList, ...audiusList];
+
         let onlineCount = 0;
 
         onlineContainer.innerHTML = '';
