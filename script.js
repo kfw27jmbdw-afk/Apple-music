@@ -5350,20 +5350,27 @@ setInterval(() => {
         return null;
     }
 
+    const BUFFER_MULT = 2.5; // Current screen + 1.5 screen neeche tak pre-rendered!
+    let bufferHeightPx = window.innerHeight * BUFFER_MULT;
+
     function paintLiveSceneSnapshot() {
         lastSnapshotTime = performance.now();
         const vw = Math.max(1, window.innerWidth);
         const vh = Math.max(1, window.innerHeight);
+        bufferHeightPx = vh * BUFFER_MULT;
+
         const sx = TEX_SIZE / vw;
-        const sy = TEX_SIZE / vh;
+        const sy = TEX_SIZE / bufferHeightPx;
         const latestScroll = getActiveScrollTop();
 
         ambientCtx.fillStyle = '#08090d';
         ambientCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
 
+
         document.querySelectorAll('h1, h2').forEach((h) => {
             const hr = h.getBoundingClientRect();
-            if (hr.width <= 0 || hr.bottom < -40 || hr.top > vh + 40) return;
+            if (hr.width <= 0 || hr.bottom < -40 || hr.top > bufferHeightPx) return;
+
             ambientCtx.fillStyle = '#ffffff';
             ambientCtx.font = `700 ${Math.max(8, Math.round(22 * sy))}px -apple-system, sans-serif`;
             ambientCtx.fillText(h.textContent.trim(), hr.left * sx, hr.top * sy + 18 * sy);
@@ -5375,7 +5382,8 @@ setInterval(() => {
             if (isSearchOpen && !el.closest('#global-search-results')) return;
 
             const rect = el.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0 || rect.bottom < -80 || rect.top > vh + 80) return;
+            if (rect.width <= 0 || rect.height <= 0 || rect.bottom < -80 || rect.top > bufferHeightPx) return;
+
 
             const imgEl = el.querySelector('img');
             if (imgEl) {
@@ -5409,25 +5417,48 @@ setInterval(() => {
         ambientVersion++;
     }
 
+    let isScrollingNow = false;
+    let scrollEndTimer = null;
+
     function triggerLiveSnapshot(force = false) {
-        const now = performance.now();
-        // Scroll ke dauran GPU u_scrollDelta se 120fps shift hoga; DOM snapshot sirf 45ms gap par update hoga
-        if (force || now - lastSnapshotTime >= 45) {
+        if (force) {
+            if (trailingTimer) clearTimeout(trailingTimer);
             paintLiveSceneSnapshot();
+            return;
         }
+        // Agar scroll chal raha hai, toh DOM snapshot mat lo — sirf GPU u_scrollDelta se shift hoga!
+        if (isScrollingNow) return;
+
         if (trailingTimer) clearTimeout(trailingTimer);
-        trailingTimer = setTimeout(paintLiveSceneSnapshot, 80);
+        trailingTimer = setTimeout(() => {
+            if (!isScrollingNow) paintLiveSceneSnapshot();
+        }, 120);
     }
 
-
     function scheduleSnapshot(delay = 50) {
-        triggerLiveSnapshot(delay === 0);
+        if (delay === 0) {
+            triggerLiveSnapshot(true);
+        } else {
+            if (trailingTimer) clearTimeout(trailingTimer);
+            trailingTimer = setTimeout(() => paintLiveSceneSnapshot(), delay);
+        }
     }
 
     document.addEventListener('scroll', () => {
         currentScrollY = getActiveScrollTop();
-        triggerLiveSnapshot(false);
-    }, true);
+        isScrollingNow = true;
+
+        // GPU ko turant jagao (Sirf u_scrollDelta uniform update hoga, ZERO DOM lag!)
+        if (typeof wakeDock === 'function') wakeDock();
+
+        if (scrollEndTimer) clearTimeout(scrollEndTimer);
+        scrollEndTimer = setTimeout(() => {
+            isScrollingNow = false;
+            paintLiveSceneSnapshot();
+            if (typeof wakeDock === 'function') wakeDock();
+        }, 140);
+    }, { passive: true, capture: true });
+
 
     document.addEventListener('load', (e) => {
         if (e.target && e.target.tagName === 'IMG') triggerLiveSnapshot(true);
@@ -6001,7 +6032,8 @@ setInterval(() => {
 
             gl.uniform2f(uSize, w, h);
             gl.uniform2f(uOrigin, metrics.dockLeft * dpr, metrics.dockTop * dpr);
-            gl.uniform2f(uViewport, window.innerWidth * dpr, window.innerHeight * dpr);
+            gl.uniform2f(uViewport, window.innerWidth * dpr, bufferHeightPx * dpr);
+
             gl.uniform1f(uScrollDelta, (currentScrollY - baseScrollY) * dpr);
 
             const halfH = 27 * dpr;
