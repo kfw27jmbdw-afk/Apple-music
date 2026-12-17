@@ -1378,7 +1378,11 @@ function maximizePlayer() {
     }, 10);
     const mini = document.getElementById('mini-player');
     if(mini) mini.classList.add('hidden');
+
+    if (typeof applyPlayerMarquee === 'function') setTimeout(applyPlayerMarquee, 150);
+
 }
+
 
 /* =================  BACKGROUND PRE-BUFFER ENGINE ================= */
 let preBufferAudio = new Audio();
@@ -1496,7 +1500,8 @@ SongMindEngine.ensureTag(s);
     document.getElementById('player-artist').innerText = s.artist;
     document.getElementById('mini-title').innerText = s.name;
     document.getElementById('mini-artist').innerText = s.artist;
-    
+        if (typeof applyPlayerMarquee === 'function') setTimeout(applyPlayerMarquee, 120);
+
     //  Lyrics Reset & Trigger
     currentLyrics = []; 
     const scroller = document.getElementById('lyrics-scroller');
@@ -4869,8 +4874,9 @@ function renderAppleQueueDrawer() {
         if (ytUpNextQueue.length === 0) {
             upcomingHTML = `<div style="padding: 40px 10px; text-align: center; color: rgba(255,255,255,0.5); font-size: 14px;"> Smart Shuffle is finding similar songs...</div>`;
         } else {
+    
             upcomingHTML = ytUpNextQueue.map((item, idx) => `
-                <div onclick="playQueueDrawerItem('yt', ${idx})" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 0; border-bottom: 0.5px solid rgba(255,255,255,0.08); cursor: pointer;">
+                <div class="am-q-row" data-q-type="yt" data-q-idx="${idx}" onclick="playQueueDrawerItem('yt', ${idx})" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 0; border-bottom: 0.5px solid rgba(255,255,255,0.08); cursor: pointer; touch-action: pan-y;">
                     <div style="display: flex; align-items: center; gap: 13px; min-width: 0; flex: 1;">
                         <img src="${item.img || defaultImg}" style="width: 48px; height: 48px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: #222;">
                         <div style="min-width: 0; flex: 1;">
@@ -4878,10 +4884,11 @@ function renderAppleQueueDrawer() {
                             <div style="font-size: 13px; color: rgba(255,255,255,0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">${item.artist || 'Smart Shuffle • JioSaavn'}</div>
                         </div>
                     </div>
-                    <i class="fas fa-bars" style="color: rgba(255,255,255,0.3); font-size: 14px; padding-left: 12px;"></i>
+                    <i class="fas fa-bars am-q-handle" onclick="event.stopPropagation()" style="color: rgba(255,255,255,0.45); font-size: 16px; padding: 12px 6px 12px 14px; touch-action: none; cursor: grab;"></i>
                 </div>
             `).join('');
         }
+
     } else {
         let nextIndices = [];
         if (isPlaylist) {
@@ -4962,7 +4969,118 @@ function renderAppleQueueDrawer() {
             ${upcomingHTML}
         </div>
     `;
+
+    initQueueDragReorder(drawer);
+
 }
+
+function initQueueDragReorder(drawer) {
+    const handles = drawer.querySelectorAll('.am-q-handle');
+    handles.forEach((handle) => {
+        handle.addEventListener('touchstart', (e) => {
+            const row = handle.closest('.am-q-row');
+            if (!row || row.dataset.qType !== 'yt') return;
+            e.stopPropagation();
+
+            const listParent = row.parentElement;
+            const rows = Array.from(listParent.querySelectorAll('.am-q-row'));
+            const fromIdx = parseInt(row.dataset.qIdx, 10);
+            const rowHeight = row.getBoundingClientRect().height || 66;
+            const startY = e.touches[0].clientY;
+            let currentTargetIdx = fromIdx;
+
+            // Baaki rows par smooth transition lagao
+            rows.forEach((r) => {
+                if (r !== row) {
+                    r.style.transition = 'transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1)';
+                }
+            });
+
+            row.style.transition = 'none';
+            row.style.opacity = '0.92';
+            row.style.background = 'rgba(255,255,255,0.12)';
+            row.style.borderRadius = '12px';
+            row.style.position = 'relative';
+            row.style.zIndex = '20';
+            row.style.boxShadow = '0 10px 26px rgba(0,0,0,0.5)';
+
+            const onMove = (ev) => {
+                ev.preventDefault();
+                const dy = ev.touches[0].clientY - startY;
+                row.style.transform = `translate3d(0, ${dy}px, 0) scale(1.02)`;
+
+                // Calculate exact target slot
+                const shifted = Math.round(dy / rowHeight);
+                currentTargetIdx = Math.max(0, Math.min(rows.length - 1, fromIdx + shifted));
+
+                // Baaki gaano ko live upar/neeche slide karke jagah banao
+                rows.forEach((r, i) => {
+                    if (r === row) return;
+                    let shiftY = 0;
+                    if (fromIdx < currentTargetIdx && i > fromIdx && i <= currentTargetIdx) {
+                        shiftY = -rowHeight; // Neeche drag kar rahe ho -> beech wale upar slide honge
+                    } else if (fromIdx > currentTargetIdx && i >= currentTargetIdx && i < fromIdx) {
+                        shiftY = rowHeight; // Upar drag kar rahe ho -> beech wale neeche slide honge
+                    }
+                    r.style.transform = shiftY ? `translate3d(0, ${shiftY}px, 0)` : 'translate3d(0, 0, 0)';
+                });
+            };
+
+            const onEnd = () => {
+                document.removeEventListener('touchmove', onMove);
+                document.removeEventListener('touchend', onEnd);
+
+                rows.forEach((r) => {
+                    r.style.transition = '';
+                    r.style.transform = '';
+                });
+                row.style.opacity = '';
+                row.style.background = '';
+                row.style.borderRadius = '';
+                row.style.zIndex = '';
+                row.style.boxShadow = '';
+
+                if (currentTargetIdx !== fromIdx && ytUpNextQueue[fromIdx]) {
+                    const [moved] = ytUpNextQueue.splice(fromIdx, 1);
+                    ytUpNextQueue.splice(currentTargetIdx, 0, moved);
+                    saveLockedSmartQueue();
+                    renderAppleQueueDrawer();
+                }
+            };
+
+            document.addEventListener('touchmove', onMove, { passive: false });
+            document.addEventListener('touchend', onEnd);
+        }, { passive: true });
+    });
+}
+
+function applyPlayerMarquee() {
+    ['player-title', 'player-artist'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el || !el.parentElement) return;
+
+        el.classList.remove('am-marquee-active');
+        el.style.removeProperty('--scroll-dist');
+        el.style.removeProperty('--scroll-dur');
+
+        // Reflow force taaki exact width mile
+        void el.offsetWidth;
+
+        const containerW = el.parentElement.clientWidth;
+        const textW = el.scrollWidth;
+        const overflow = textW - containerW;
+
+        if (containerW > 0 && overflow > 2) {
+            const dur = Math.max(4, Math.min(12, overflow / 25));
+            el.style.setProperty('--scroll-dist', `${overflow + 12}px`);
+            el.style.setProperty('--scroll-dur', `${dur.toFixed(1)}s`);
+            el.classList.add('am-marquee-active');
+        }
+    });
+}
+window.addEventListener('resize', applyPlayerMarquee);
+
+
 
 document.addEventListener('click', (e) => {
     const modeBtn = findPlayerModeButton();
