@@ -1,377 +1,539 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
- <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-
-
-    <title>Apple Music</title>
-    
-    <link rel="manifest" href="manifest.json">
-    <meta name="theme-color" content="#1DB954">
-    <meta name="mobile-web-app-capable" content="yes">
-     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-   
-<link rel="apple-touch-icon" sizes="180x180" href="./icon.png">
-<link rel="icon" type="image/png" href="./icon.png">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Apple Music">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-
-     
-    <link rel="stylesheet" href="style.css">
-    <link rel="stylesheet" href="liquid-glass.css">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
-
-    <script async defer src="https://accounts.google.com/gsi/client" onload="gisLoaded()"></script>
-    <script async defer src="https://apis.google.com/js/api.js" onload="gapiLoaded()"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phone Test Bench</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&display=swap">
+<style>
+:root{
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+  --bg:#e9edf2;--panel:#f8fafc;--ink:#18212c;--mute:#5c6b7c;--line:#cfd7e0;
+  --accent:#2f5bea;--accent-ink:#fff;--code:#fdfdfe;--err:#c0392b;--bezel:#12161c;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0f141a;--panel:#171e26;--ink:#e6ebf1;--mute:#93a1b1;--line:#2a3541;
+    --accent:#6f93ff;--accent-ink:#0c1220;--code:#10161d;--err:#ff7b6b;--bezel:#05070a;color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0f141a;--panel:#171e26;--ink:#e6ebf1;--mute:#93a1b1;--line:#2a3541;
+  --accent:#6f93ff;--accent-ink:#0c1220;--code:#10161d;--err:#ff7b6b;--bezel:#05070a;color-scheme:dark;
+}
+*,*::before,*::after{box-sizing:inherit}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:500 14px/1.4 "Bricolage Grotesque",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+h1{font-size:16px;margin:0 auto 0 0;font-weight:700;letter-spacing:-.01em}
+select,button,input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;min-height:36px}
+button{cursor:pointer}
+button:hover{border-color:var(--accent)}
+button:disabled{opacity:.4;cursor:not-allowed}
+input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.seg{display:none;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:transparent}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(320px,1fr) minmax(300px,1fr)}
+.editor{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line);background:var(--panel)}
+.tabs{display:flex;gap:2px;padding:8px 8px 0;border-bottom:1px solid var(--line);align-items:flex-end}
+.tabs button{border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;background:transparent;color:var(--mute)}
+.tabs button[aria-selected="true"]{background:var(--code);color:var(--ink);border-color:var(--line);font-weight:700}
+.tabs .sp{flex:1}
+.tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--line)}
+.grp{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.tools input{min-height:32px;padding:4px 8px;font-size:16px;width:110px;min-width:0}
+.tools input.wide{width:150px}
+.tools input.num{width:64px}
+.tools button{min-height:32px;padding:4px 8px;font-size:13px}
+.cnt{color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat{color:var(--mute);font-size:12px;margin-left:auto;white-space:nowrap}
+.edwrap{display:flex;flex:1;min-height:0}
+.gutter{overflow:hidden;flex:none;min-width:44px;padding:12px 8px 12px 6px;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--mute);text-align:right;background:var(--code);border-right:1px solid var(--line);user-select:none;white-space:pre}
+textarea{flex:1;min-height:0;min-width:0;width:auto;resize:none;border:0;padding:12px;background:var(--code);color:var(--ink);font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2;white-space:pre;overflow:auto}
+textarea:focus{outline:none}
+.con{height:30%;min-height:90px;display:none;flex-direction:column;border-top:1px solid var(--line)}
+.con.open{display:flex}
+.con-h{display:flex;justify-content:space-between;align-items:center;padding:4px 10px;color:var(--mute);font-size:12px}
+.con-h button{min-height:26px;padding:2px 8px;font-size:12px}
+#log{flex:1;overflow:auto;margin:0;padding:0 10px 8px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;list-style:none}
+#log li{padding:2px 0;border-bottom:1px dashed var(--line);white-space:pre-wrap;word-break:break-word}
+#log li.error{color:var(--err)}
+#log li.warn{color:#b7791f}
+#log .er-m{font-weight:700}
+#log .er-h{color:var(--mute);margin-top:2px}
+#log .jump{margin-top:4px;min-height:28px;padding:3px 10px;font-size:12px;border-color:var(--err);color:var(--err)}
+.tabs button.has-err::after{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--err);margin-left:6px}
+.errbar{display:flex;gap:6px;align-items:center;padding:6px 10px;background:var(--err)}
+.errbar[hidden]{display:none}
+.errbar button{min-height:30px;border:0;background:transparent;color:#fff;padding:2px 8px;box-shadow:none;border-radius:6px}
+.errpill{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--err);color:#fff;border:0;border-radius:999px;padding:7px 14px;box-shadow:0 4px 12px rgba(0,0,0,.25)}
+.errpill[hidden]{display:none}
+.stage{position:relative;min-height:0;overflow:hidden;display:grid;place-items:center;
+  background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:24px 24px;background-position:-1px -1px}
+.stage-note{position:absolute;left:12px;bottom:8px;color:var(--mute);font-size:12px;background:var(--bg);padding:2px 8px;border-radius:6px}
+.phone{position:relative;background:var(--bezel);border-radius:52px;padding:12px;transform-origin:center;box-shadow:0 0 0 2px #3a4452,0 20px 40px rgba(0,0,0,.28);flex:none}
+.phone.land{border-radius:44px}
+.screen{position:relative;background:#fff;border-radius:40px;overflow:hidden}
+.phone.land .screen{border-radius:32px}
+.screen iframe{display:block;border:0;background:#fff}
+.island{position:absolute;top:10px;left:50%;width:96px;height:26px;margin-left:-48px;background:var(--bezel);border-radius:14px;z-index:2;pointer-events:none}
+.phone.land .island{top:50%;left:10px;margin:-48px 0 0;width:26px;height:96px}
+.phone.nonotch .island{display:none}
+.phone.wide .island{top:12px;width:156px;height:30px;margin-left:-78px;border-radius:0 0 18px 18px}
+.phone.wide.land .island{top:50%;left:12px;width:30px;height:156px;margin:-78px 0 0;border-radius:0 18px 18px 0}
+.bar{position:absolute;bottom:7px;left:50%;width:120px;height:4px;margin-left:-60px;border-radius:3px;background:rgba(0,0,0,.55);z-index:2;pointer-events:none}
+.phone.land .bar{bottom:6px}
+@media (max-width:760px){
+  .seg{display:flex}
+  main{grid-template-columns:1fr}
+  .editor,.stage{grid-area:1/1}
+  body[data-view="code"] .stage{visibility:hidden}
+  body[data-view="preview"] .editor{visibility:hidden}
+  .editor{border-right:0}
+}
+</style>
 </head>
-<body>
-<div id="download-progress-container">
-    <div id="download-progress-bar"></div>
-</div>
-
-<div id="intro-screen" style="position: fixed; inset: 0; background: #000; display: flex; justify-content: center; align-items: center; z-index: 999999; transition: opacity 0.8s ease;">
-    <div style="display: flex; align-items: center;">
-        <svg class="apple-logo-svg" viewBox="0 0 384 512" style="width: 60px; height: 60px; fill: white; opacity: 0; transform: scale(0.5); animation: appleAppear 0.8s ease forwards, appleMoveLeft 0.6s cubic-bezier(0.25, 1, 0.5, 1) 1.5s forwards;">
-            <path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/>
-        </svg>
-        <div class="music-text" style="font-size: 50px; font-weight: 700; color: white; letter-spacing: -1.5px; width: 0; opacity: 0; overflow: hidden; white-space: nowrap; animation: musicReveal 0.6s cubic-bezier(0.25, 1, 0.5, 1) 1.5s forwards; font-family: -apple-system, sans-serif;">Music</div>
+<body data-view="code">
+<header>
+  <h1>Phone test bench</h1>
+  <div class="seg" role="group" aria-label="View">
+    <button id="vCode" aria-pressed="true">Code</button>
+    <button id="vPrev" aria-pressed="false">Phone</button>
+  </div>
+  <select id="device" aria-label="Device"></select>
+  <button id="rotate" title="Rotate device">Rotate</button>
+  <button id="reload" title="Run again">Run</button>
+  <button id="theme" title="Switch theme">Theme</button>
+</header>
+<div class="errbar" id="errbar" hidden><button class="errpill" id="errpill"></button><button id="errx" aria-label="Dismiss error">✕</button></div>
+<main>
+  <section class="editor">
+    <div class="tabs" role="tablist">
+      <button role="tab" data-t="html" aria-selected="true">HTML</button>
+      <button role="tab" data-t="css" aria-selected="false">CSS</button>
+      <button role="tab" data-t="js" aria-selected="false">JS</button>
+      <span class="sp"></span>
+      <button id="toggleCon" aria-pressed="false" title="Show/Hide Console">Console</button>
+      <button id="reset" title="Restore the sample app">Reset</button>
     </div>
-</div>
-
-<div id="main-app">
-    <div id="home-screen" class="tab-content" style="display:none;">
-        <div class="playlist-header">
-            <h2>Home</h2>
-        </div>
-        <div id="recent-played-container"></div>
+    <div class="tools" aria-label="Editor tools">
+      <div class="grp">
+        <input id="find" class="wide" type="text" placeholder="Find text" aria-label="Find text" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <span class="cnt" id="fcount">0/0</span>
+        <button id="fprev" title="Previous match" aria-label="Previous match">▲</button>
+        <button id="fnext" title="Next match" aria-label="Next match">▼</button>
+      </div>
+      <div class="grp">
+        <input id="jline" class="num" type="number" min="1" inputmode="numeric" placeholder="Line" aria-label="Jump to line">
+        <button id="jgo">Go</button>
+      </div>
+      <div class="grp">
+        <input id="rs" class="num" type="number" min="1" inputmode="numeric" placeholder="10" aria-label="Start line">
+        <input id="re" class="num" type="number" min="1" inputmode="numeric" placeholder="20" aria-label="End line">
+        <button id="rsel">Select</button>
+      </div>
+      <div class="grp">
+        <button id="cut">Cut</button>
+        <button id="copy">Copy</button>
+        <button id="paste">Paste</button>
+        <button id="undo" disabled>Undo</button>
+        <button id="redo" disabled>Redo</button>
+      </div>
+      <span class="stat" id="stat"></span>
     </div>
-
-    <div id="library-screen" class="tab-content" style="display:none;">
-        <div class="playlist-header">
-            <h2>Library</h2>
-        </div>
-        <div class="library-sub-nav">
-            <button class="sub-nav-btn active" onclick="switchLibraryView('down')">DOWNLOADED</button>
-            <button class="sub-nav-btn" onclick="switchLibraryView('playlists')">PLAYLIST</button>
-            <button class="sub-nav-btn" onclick="switchLibraryView('fav')">FAVORITE</button>
-            <button class="sub-nav-btn" onclick="switchLibraryView('all')">ALBUM</button>
-        </div>
-        <div id="library-content-area">
-            <div id="downloaded-list-container"></div>
-        </div>
+    <div class="edwrap">
+      <div class="gutter" id="gut" aria-hidden="true"></div>
+      <textarea id="code" spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="Code editor"></textarea>
     </div>
-
-   <div id="playlist-screen" class="tab-content">
-    <div class="playlist-header">
-        <h2>Your Library</h2>
-        <div class="header-icons">
-            <i class="fas fa-cog" onclick="openSettings()" style="cursor: pointer; font-size: 20px; margin-right: 15px; color: #8e8e93;"></i>
-            <i class="fas fa-plus" onclick="showImportMenu()" style="cursor: pointer; font-size: 22px;"></i>
-        </div> </div> <div id="song-list-container"></div>
-</div> <div id="player-screen">
-    <div class="drag-handle" id="drag-area">
-        <div class="handle-bar"></div>
+    <div class="con">
+      <div class="con-h"><span>Console</span><button id="clear">Clear</button></div>
+      <ul id="log"></ul>
     </div>
-
-        
-        <div class="top-bar">
-            <i class="fas fa-chevron-down" onclick="minimizePlayer()"></i>
-            <span id="nav-playlist-name"></span>
-            <i class="fas fa-ellipsis-h" onclick="toggleMenu()"></i>
-            
-            <div id="side-menu" class="hidden-menu">
-                <label for="cover-upload" style="cursor:pointer; display:block; padding: 5px 0;">
-                    <i class="fas fa-image"></i> Change Album
-                </label>
-                <input type="file" id="cover-upload" accept="image/*" style="display:none">
-                <hr style="border:0.1px solid #555; margin:5px 0;">
-                <div onclick="openForm()" style="cursor:pointer; padding: 5px 0;">
-                    <i class="fas fa-link"></i> Add Song Link
-                </div>
-            </div>
-        </div>
-
-     <div class="player-content">
-    <div class="banner-container">
-        <img src="" id="song-image" crossorigin="anonymous">
+  </section>
+  <section class="stage" id="stage">
+    <div class="phone" id="phone">
+      <div class="island"></div>
+      <div class="screen" id="screen"><iframe id="frame" title="Phone preview" allow="autoplay; encrypted-media; fullscreen; picture-in-picture"></iframe></div>
+      <div class="bar"></div>
     </div>
+    <div class="stage-note" id="note"></div>
+  </section>
+</main>
+<script>
+(function(){
+  var DEVICES=[
+    {n:"iPhone 15",w:393,h:852,notch:true,t:59,b:34,s:59},
+    {n:"iPhone 13",w:390,h:844,notch:true,wide:true,t:47,b:34,s:47},
+    {n:"iPhone SE",w:375,h:667,notch:false},
+    {n:"Pixel 8",w:412,h:915,notch:true},
+    {n:"Galaxy S (small)",w:360,h:740,notch:true}
+  ];
+  var SAMPLE={
+    html:'<main class="app">\n  <h1>Tap counter</h1>\n  <p>Edit the code and watch this phone update.</p>\n  <div class="count" id="count">0</div>\n  <button id="add">Add one</button>\n  <button id="undo" class="ghost">Undo</button>\n</main>',
+    css:'*{box-sizing:border-box}\nbody{margin:0;font-family:system-ui,sans-serif;background:#fff6e5;color:#2b2118}\n.app{min-height:100vh;display:flex;flex-direction:column;justify-content:center;gap:14px;padding:64px 24px 40px}\nh1{margin:0;font-size:32px}\n.count{font-size:96px;font-weight:800;line-height:1}\nbutton{font:inherit;font-weight:700;padding:16px;border-radius:14px;border:0;background:#2b2118;color:#fff6e5}\nbutton.ghost{background:transparent;color:#2b2118;border:2px solid #2b2118}\n@media (orientation:landscape){.app{padding:24px 64px}.count{font-size:56px}}',
+    js:'var n=0;\nvar el=document.getElementById("count");\nfunction show(){el.textContent=n;console.log("count is",n)}\ndocument.getElementById("add").onclick=function(){n++;show()};\ndocument.getElementById("undo").onclick=function(){n=Math.max(0,n-1);show()};\nconsole.log("Screen size:",innerWidth+"x"+innerHeight);'
+  };
+  var $=function(id){return document.getElementById(id)};
+  var store={get:function(k){try{return localStorage.getItem(k)}catch(e){return null}},set:function(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+  var src=JSON.parse(store.get("ptb-src")||"null")||JSON.parse(JSON.stringify(SAMPLE));
+  var tab="html",devIdx=+store.get("ptb-dev")||0,land=false,timer,prevBlobUrl=null;
+  if(devIdx<0||devIdx>=DEVICES.length)devIdx=0;
 
-    <div id="synced-lyrics-view" class="lyrics-view-container">
-        <div id="lyrics-scroller" class="lyrics-wrapper">
-            <p class="lyric-placeholder"> Music Sync</p>
-        </div>
-    </div>
+  DEVICES.forEach(function(d,i){var o=document.createElement("option");o.value=i;o.textContent=d.n+" ("+d.w+"×"+d.h+")";$("device").appendChild(o)});
+  $("device").value=devIdx;
 
-    <div class="song-info-area">
-        <div class="meta">
-            <h2 id="player-title"> Music</h2>
-            <p id="player-artist">Ready to play</p>
-        </div>
-            
-    <div class="plus-action-wrapper" style="position: relative; z-index: 10000;">
-        <i class="fas fa-plus-circle plus-btn" 
-           id="like-btn" 
-           style="cursor: pointer; font-size: 28px;" 
-           onclick="document.getElementById('direct-local-import').click()">
-        </i>
-        
-        <input type="file" id="direct-local-import" 
-       accept=".mp3,audio/mpeg,audio/mp3,audio/wav,audio/x-m4a,audio/*,.m4a,.wav" 
-       style="display:none" 
-       onchange="importLocalSong(this)">
+  var HOOK='(function(){function f(x){if(x instanceof Error)return x.name+": "+x.message;if(typeof x==="object"&&x!==null){try{return JSON.stringify(x)}catch(e){}}return String(x)}'+
+    'function pl(st){st=String(st||"");var m=/user-code\\.js:(\\d+):(\\d+)/.exec(st),u=!!m;if(!m)m=/:(\\d+):(\\d+)/.exec(st);return m?{l:+m[1],c:+m[2],f:u}:null}'+
+    'function s(t,a,loc){try{parent.postMessage({ptb:1,t:t,loc:loc||null,m:Array.prototype.map.call(a,f).join(" ")},"*")}catch(e){}}'+
+    '["log","info","warn","error"].forEach(function(k){var o=console[k];console[k]=function(){var a=arguments;s(k,a,k==="error"&&a[0] instanceof Error?pl(a[0].stack):null);o.apply(console,a)}});'+
+    'window.addEventListener("error",function(e){s("error",[(e.error&&e.error.name&&e.message.indexOf(e.error.name)<0?e.error.name+": ":"")+e.message],{l:e.lineno,c:e.colno,f:/user-code/.test(e.filename||"")})});'+
+    'window.addEventListener("unhandledrejection",function(e){s("error",["Unhandled promise rejection: "+f(e.reason)],e.reason&&pl(e.reason.stack))});})();';
 
-    </div>
-</div>
+  var lastErr=null,ranges={html:[0,0],js:[0,0]};
+  function nl(s){return s.split("\n").length-1}
+  function insetCss(css){
+    var d=DEVICES[devIdx],v={top:land?0:(d.t||0),bottom:land?(d.b?21:0):(d.b||0),left:land?(d.s||0):0,right:land?(d.s||0):0};
+    return css.replace(/env\(\s*safe-area-inset-(top|bottom|left|right)\s*(?:,[^)]*)?\)/g,function(_,k){return v[k]+"px"});
+  }
+  function build(){
+    var close='<\/script>';
+    var p1='<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>\n'+insetCss(src.css)+'\n</style></head><body>\n';
+    var hs=nl(p1)+1;
+    var p2=p1+src.html+'\n<script>'+HOOK+close+'\n<script>\n';
+    var js=nl(p2)+1;
+    var safeJs=src.js.replace(/<\/script>/gi,"<\\/script>");
+    ranges={html:[hs,hs+nl(src.html)],js:[js,js+nl(safeJs)]};
+    return p2+safeJs+'\n//# sourceURL=user-code.js\n'+close+'</body></html>';
+  }
+  function mapLoc(o){
+    var l=o.l,c=o.c||0;
+    if(o.f)return{tab:"js",line:l,col:c};
+    if(l>=ranges.js[0]&&l<=ranges.js[1])return{tab:"js",line:l-ranges.js[0]+1,col:c};
+    if(l>=ranges.html[0]&&l<=ranges.html[1])return{tab:"html",line:l-ranges.html[0]+1,col:c};
+    return null;
+  }
+  function hint(m){
+    var x;
+    if((x=/^(\S+) is not defined/.exec(m)))return "“"+x[1]+"” doesn’t exist at this point. Check the spelling, or declare it with let or const before using it.";
+    if(/Cannot (read|set) propert/.test(m)&&/null|undefined/.test(m))return "Something here is null or undefined. Often getElementById or querySelector found no element: check the id, and make sure the script runs after the HTML.";
+    if(/is not a function/.test(m))return "You’re calling something that isn’t a function. Check the name and what the variable actually holds.";
+    if(/Assignment to constant/.test(m))return "A const can’t be reassigned. Declare it with let instead.";
+    if(/already been declared/.test(m))return "This name is declared twice. Rename one or remove the duplicate.";
+    if(/Unexpected (token|end|identifier|string)|Invalid or unexpected|missing \)|SyntaxError/.test(m))return "Syntax problem. Look for a missing or extra bracket, quote or comma at this line or just before it.";
+    if(/Unhandled promise/.test(m))return "A promise failed with no handler. Add .catch() or wrap the await in try/catch.";
+    return "";
+  }
+  function jump(loc){
+    view("code");
+    tab=loc.tab;loadTab();
+    var t=$("code"),lines=t.value.split("\n"),ln=Math.min(Math.max(loc.line,1),lines.length),st=0,i;
+    for(i=0;i<ln-1;i++)st+=lines[i].length+1;
+    var en=st+lines[ln-1].length;
+    t.focus();
+    t.setSelectionRange(st,en);
+    var lh=parseFloat(getComputedStyle(t).lineHeight)||20;
+    t.scrollTop=Math.max(0,(ln-1)*lh-t.clientHeight/2);
+    t.scrollLeft=0;
+    refreshUI();
+  }
+  function run(){
+    lastErr=null;$("errbar").hidden=true;$("log").innerHTML="";
+    document.querySelectorAll(".tabs .has-err").forEach(function(b){b.classList.remove("has-err")});
+    var html=build(),f=$("frame");
+    // 1. Direct document.write (JS Anywhere / iOS WKWebView par sabse reliable)
+    try{
+      var doc=f.contentDocument||(f.contentWindow&&f.contentWindow.document);
+      if(doc){
+        doc.open();
+        doc.write(html);
+        doc.close();
+        return;
+      }
+    }catch(e){}
+    // 2. Fallback: Blob URL
+    try{
+      if(prevBlobUrl)URL.revokeObjectURL(prevBlobUrl);
+      var blob=new Blob([html],{type:"text/html"});
+      prevBlobUrl=URL.createObjectURL(blob);
+      f.src=prevBlobUrl;
+      return;
+    }catch(e){}
+    // 3. Final Fallback: srcdoc
+    f.srcdoc=html;
+  }
+  $("errpill").onclick=function(){if(lastErr&&lastErr.loc)jump(lastErr.loc);else view("code")};
+  $("errx").onclick=function(){$("errbar").hidden=true};
+  function schedule(){clearTimeout(timer);timer=setTimeout(run,350)}
 
-            <div class="controls-wrapper">
-                <input type="range" id="seek-bar" value="0" step="0.1" oninput="seekSong()">
-                <div class="time-stamps">
-                    <span id="current">0:00</span>
-                    <span id="duration">0:00</span>
-                </div>
-                <div class="main-controls">
-                    <i class="fas fa-random"></i>
-                    <i class="fas fa-step-backward" onclick="prevSong()"></i>
-                    <div class="play-trigger" onclick="togglePlay()">
-                        <i class="fas fa-play" id="play-btn"></i>
-                    </div>
-                    <i class="fas fa-step-forward" onclick="nextSong()"></i>
-                    <i class="fas fa-redo-alt"></i>
-                </div>
-            </div>
-        </div>
-    </div>
+  function fit(){
+    var d=DEVICES[devIdx],w=land?d.h:d.w,h=land?d.w:d.h;
+    var f=$("frame");f.width=w;f.height=h;f.style.width=w+"px";f.style.height=h+"px";
+    $("phone").classList.toggle("land",land);
+    $("phone").classList.toggle("nonotch",!d.notch);
+    $("phone").classList.toggle("wide",!!d.wide);
+    var st=$("stage"),pw=w+24,ph=h+24;
+    var k=Math.min(1,(st.clientWidth-24)/pw,(st.clientHeight-40)/ph);
+    if(!(k>0))k=1;
+    var p=$("phone");p.style.transform="scale("+k+")";
+    p.style.margin=(-(ph*(1-k))/2)+"px "+(-(pw*(1-k))/2)+"px";
+    $("note").textContent=w+"×"+h+" CSS px · "+Math.round(k*100)+"% zoom";
+  }
+  new ResizeObserver(fit).observe($("stage"));
 
-    <div id="mini-player" onclick="maximizePlayer()">
-        <div class="mini-left">
-            <img src="" id="mini-img">
-            <div class="mini-meta">
-                <h4 id="mini-title">Title</h4>
-                <p id="mini-artist">Artist</p>
-            </div>
-        </div>
-        <div class="mini-right">
-            <i class="fas fa-play" id="mini-play-btn" onclick="event.stopPropagation(); togglePlay();"></i>
-        </div>
-    </div>
+  /* ================= EDITOR TOOLS ================= */
+  var H={html:{u:[],r:[],last:null,t:0,ty:""},css:{u:[],r:[],last:null,t:0,ty:""},js:{u:[],r:[],last:null,t:0,ty:""}};
+  var matches=[],fi=-1,clip="",tt=null;
 
-    <div id="bottom-navigation-container">
-        <div id="tab-stack" class="nav-stack">
-            <div class="nav-item active" id="tab-home" onclick="switchTab('home')">
-                <i class="fas fa-home"></i>
-                <span>Home</span>
-            </div>
-            <div class="nav-item" id="tab-browse" onclick="switchTab('all-songs')">
-                <i class="fas fa-th-large"></i>
-                <span>Browse</span>
-            </div>
-            <div class="nav-item" id="tab-library" onclick="switchTab('library')">
-                <i class="fas fa-play-circle"></i>
-                <span>Library</span>
-            </div>
-            <div class="nav-item" onclick="openSearchStack(); document.getElementById('app-search-input').focus();">
-    <i class="fas fa-search"></i>
-    <span>Search</span>
-</div>
-        </div>
+  function cur(){var t=$("code");return{v:t.value,s:t.selectionStart,e:t.selectionEnd}}
+  function lineStarts(v){var a=[0],i=v.indexOf("\n");while(i>=0){a.push(i+1);i=v.indexOf("\n",i+1)}return a}
+  function lh(){return parseFloat(getComputedStyle($("code")).lineHeight)||20}
+  function scrollToPos(pos){
+    var t=$("code"),ln=t.value.slice(0,pos).split("\n").length-1;
+    t.scrollTop=Math.max(0,ln*lh()-t.clientHeight/2+lh()/2);
+    $("gut").scrollTop=t.scrollTop;
+  }
+  function toast(m){
+    $("stat").textContent=m;clearTimeout(tt);
+    tt=setTimeout(refreshUI,1800);
+  }
+  function renderGutter(){
+    var n=$("code").value.split("\n").length,out=[];
+    for(var i=1;i<=n;i++)out.push(i);
+    $("gut").textContent=out.join("\n");
+    $("gut").scrollTop=$("code").scrollTop;
+  }
+  function refreshUI(){
+    renderGutter();
+    var t=$("code"),h=H[tab];
+    var ln=t.value.slice(0,t.selectionStart).split("\n").length;
+    var total=t.value.split("\n").length;
+    var selected=t.value.slice(t.selectionStart,t.selectionEnd);
+    var txt="Ln "+ln+"/"+total;
+    if(selected)txt+=" · "+(selected.split("\n").length)+" line(s) selected";
+    clearTimeout(tt);
+    $("stat").textContent=txt;
+    $("undo").disabled=!h.u.length;
+    $("redo").disabled=!h.r.length;
+  }
+  function setCode(st){
+    var t=$("code");
+    t.value=st.v;
+    src[tab]=st.v;
+    t.setSelectionRange(st.s,st.e);
+    store.set("ptb-src",JSON.stringify(src));
+    refreshUI();
+    schedule();
+  }
+  function commit(v,s,e){
+    var h=H[tab],before=cur();
+    h.u.push(before);if(h.u.length>300)h.u.shift();
+    h.r=[];
+    setCode({v:v,s:s,e:e});
+    h.last=cur();h.t=0;h.ty="";
+    refreshUI();
+  }
+  function onInput(e){
+    var h=H[tab],now=Date.now(),ty=e.inputType||"",pre=h.last;
+    var brk=!pre||now-h.t>700||(e.data&&/\s/.test(e.data))||ty!==h.ty||ty.indexOf("Paste")>=0;
+    if(brk&&pre){h.u.push(pre);if(h.u.length>300)h.u.shift();}
+    h.r=[];
+    h.t=now;h.ty=ty;h.last=cur();
+    src[tab]=$("code").value;
+    store.set("ptb-src",JSON.stringify(src));
+    if($("find").value)findAll();
+    refreshUI();
+    schedule();
+  }
+  function undo(){
+    var h=H[tab];if(!h.u.length)return;
+    h.r.push(cur());
+    var p=h.u.pop();
+    setCode(p);
+    h.last=cur();h.t=0;
+    refreshUI();
+  }
+  function redo(){
+    var h=H[tab];if(!h.r.length)return;
+    h.u.push(cur());
+    var n=h.r.pop();
+    setCode(n);
+    h.last=cur();h.t=0;
+    refreshUI();
+  }
 
-      <div id="search-stack" class="nav-stack" style="display: none; position: relative;">
-        <div class="search-active-tab" id="current-active-indicator">
-            <i class="fas fa-home"></i>
-        </div>
-        <div class="search-input-wrapper" style="position: relative;">
-            <i class="fas fa-search search-inside-icon"></i>
-            <input type="text" 
-                   id="app-search-input" 
-                   placeholder="Search Songs in Drive..." 
-                   oninput="handleHybridSearch()" 
-                   autocomplete="off">
-        </div>
-    </div>
-        
-    <div id="global-search-results" style="display: none; position: fixed; bottom: 85px; left: 12px; right: 12px; background: rgba(28, 28, 30, 0.95); backdrop-filter: blur(20px); z-index: 999999; max-height: 60vh; overflow-y: auto; border-radius: 20px; border: 1px solid rgba(255,255,255,0.1); box-shadow: 0 -15px 35px rgba(0,0,0,0.8);"></div>
+  function findAll(){
+    var q=$("find").value.toLowerCase(),v=$("code").value.toLowerCase();
+    matches=[];fi=-1;
+    if(!q){updCount();return}
+    var i=v.indexOf(q);
+    while(i>=0){matches.push(i);i=v.indexOf(q,i+q.length)}
+    updCount();
+  }
+  function updCount(){
+    $("fcount").textContent=(fi<0?0:fi+1)+"/"+matches.length;
+  }
+  function gotoMatch(d){
+    if(!matches.length)findAll();
+    if(!matches.length){toast("No match found");return}
+    var n=matches.length;
+    if(fi<0)fi=d>0?0:n-1;
+    else fi=((fi+d)%n+n)%n;
+    var s=matches[fi],len=$("find").value.length,t=$("code");
+    t.focus();
+    t.setSelectionRange(s,s+len);
+    scrollToPos(s);
+    updCount();
+    refreshUI();
+  }
 
-    <div id="search-backdrop" onclick="closeSearchStack()"></div> </div>
+  function jumpLine(){
+    var t=$("code"),a=lineStarts(t.value),n=parseInt($("jline").value,10);
+    if(!(n>0)){toast("Enter a line number");return}
+    n=Math.min(n,a.length);
+    var s=a[n-1],e=n<a.length?a[n]-1:t.value.length;
+    t.focus();t.setSelectionRange(s,e);
+    scrollToPos(s);
+    refreshUI();
+  }
 
+  function selectRange(){
+    var t=$("code"),a=lineStarts(t.value),n=a.length;
+    var s=parseInt($("rs").value,10),e=parseInt($("re").value,10);
+    if(!(s>0)||!(e>0)){toast("Enter both start and end lines");return}
+    if(s>e){var x=s;s=e;e=x}
+    s=Math.min(s,n);e=Math.min(e,n);
+    var st=a[s-1],en=e<n?a[e]-1:t.value.length;
+    t.focus();t.setSelectionRange(st,en);
+    scrollToPos(st);
+    refreshUI();
+    toast("Selected lines "+s+"–"+e+" ("+(e-s+1)+" lines)");
+  }
 
-    <audio id="main-audio" preload="metadata"></audio>
-</div>
+  function selText(){var t=$("code");return t.value.slice(t.selectionStart,t.selectionEnd)}
+  function writeClip(s){
+    clip=s;
+    try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(s).catch(function(){})}catch(e){}
+  }
+  function insertAt(text){
+    var t=$("code"),s=t.selectionStart,e=t.selectionEnd,v=t.value;
+    commit(v.slice(0,s)+text+v.slice(e),s+text.length,s+text.length);
+    toast("Pasted "+text.length+" chars");
+  }
+  function cutSel(){
+    var s=selText();
+    if(!s){toast("Select text first");return}
+    writeClip(s);
+    var t=$("code");
+    commit(t.value.slice(0,t.selectionStart)+t.value.slice(t.selectionEnd),t.selectionStart,t.selectionStart);
+    toast("Cut "+s.length+" chars");
+  }
+  function copySel(){
+    var s=selText();
+    if(!s){toast("Select text first");return}
+    writeClip(s);
+    toast("Copied "+s.length+" chars");
+  }
+  function pasteClip(){
+    if(navigator.clipboard&&navigator.clipboard.readText){
+      navigator.clipboard.readText().then(function(x){
+        if(x)insertAt(x);else if(clip)insertAt(clip);else toast("Clipboard is empty");
+      }).catch(function(){
+        if(clip)insertAt(clip);else toast("Long-press in the code, then tap Paste");
+      });
+    }else if(clip){insertAt(clip)}
+    else toast("Long-press in the code, then tap Paste");
+  }
 
-<div id="action-modal" class="overlay" onclick="if(event.target === this) saveAndCloseModal();" style="display:none; z-index: 90000 !important; pointer-events: auto !important;">
-    <div class="modal-content" onclick="event.stopPropagation();" style="position: relative; z-index: 90001 !important; pointer-events: auto !important;">
-        <div class="modal-header">
-            <h3 id="modal-song-name">Song Name</h3>
-            <p id="modal-song-artist">Artist Name</p>
-        </div>
-        <div class="modal-options-list">
-            <div class="modal-option" onclick="toggleTick('library')">
-                <i class="fas fa-plus-square"></i>
-                <span>Add to Library</span>
-                <i class="fas fa-check-circle tick-icon" id="tick-library"></i>
-            </div>
-            <div class="modal-option" onclick="toggleTick('favourite')">
-                <i class="fas fa-heart"></i>
-                <span>Add to Favourite</span>
-                <i class="fas fa-check-circle tick-icon" id="tick-favourite"></i>
-            </div>
-            <hr class="modal-divider">
-            <div id="modal-playlists-list"></div>
-            <div class="modal-option create-new" onclick="showNewPlaylistPrompt()">
-                <i class="fas fa-plus-circle"></i>
-                <span>New Playlist...</span>
-            </div>
-        </div>
-        <div class="modal-footer">
-            <button class="btn-done" onclick="saveAndCloseModal()">DONE</button>
-        </div>
-    </div>
-</div>
+  $("find").addEventListener("input",function(){findAll()});
+  $("find").addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();gotoMatch(e.shiftKey?-1:1)}});
+  $("fnext").onclick=function(){gotoMatch(1)};
+  $("fprev").onclick=function(){gotoMatch(-1)};
+  $("jgo").onclick=jumpLine;
+  $("jline").addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();jumpLine()}});
+  $("rsel").onclick=selectRange;
+  $("rs").addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();$("re").focus()}});
+  $("re").addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();selectRange()}});
+  $("cut").onclick=cutSel;
+  $("copy").onclick=copySel;
+  $("paste").onclick=pasteClip;
+  $("undo").onclick=undo;
+  $("redo").onclick=redo;
 
-<div id="playlist-name-modal" class="overlay" onclick="if(event.target === this) closePlaylistPrompt();" style="display:none; z-index: 95000 !important; pointer-events: auto !important;">
-    <div class="modal-content small" onclick="event.stopPropagation();" style="position: relative; z-index: 95001 !important; pointer-events: auto !important;">
-        <h3>New Playlist</h3>
-        <input type="text" id="new-playlist-input" placeholder="Playlist Name...">
-        <div class="modal-footer">
-            <button class="btn-outline" onclick="closePlaylistPrompt()">Cancel</button>
-            <button class="btn-green" onclick="confirmCreatePlaylist()">DONE</button>
-        </div>
-    </div>
-</div>
+  function loadTab(){
+    $("code").value=src[tab];
+    H[tab].last={v:src[tab],s:0,e:0};
+    document.querySelectorAll(".tabs [data-t]").forEach(function(b){b.setAttribute("aria-selected",b.dataset.t===tab)});
+    if($("find").value)findAll();
+    refreshUI();
+  }
+  document.querySelectorAll(".tabs [data-t]").forEach(function(b){b.onclick=function(){tab=b.dataset.t;loadTab();$("code").focus()}});
 
+  $("code").addEventListener("input",onInput);
+  $("code").addEventListener("keyup",refreshUI);
+  $("code").addEventListener("click",refreshUI);
+  $("code").addEventListener("select",refreshUI);
+  $("code").addEventListener("scroll",function(){$("gut").scrollTop=this.scrollTop});
+  $("code").addEventListener("keydown",function(e){
+    var k=e.key.toLowerCase();
+    if((e.ctrlKey||e.metaKey)&&k==="z"&&!e.shiftKey){e.preventDefault();undo();return}
+    if((e.ctrlKey||e.metaKey)&&((k==="z"&&e.shiftKey)||k==="y")){e.preventDefault();redo();return}
+    if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();run();return}
+    if(e.key==="Tab"){e.preventDefault();var t=this,s=t.selectionStart;t.value=t.value.slice(0,s)+"  "+t.value.slice(t.selectionEnd);t.selectionStart=t.selectionEnd=s+2;t.dispatchEvent(new Event("input"))}
+  });
 
-<div id="song-options-menu" class="song-context-menu">
-    <div class="menu-item" onclick="openPlaylistSheet()">
-        <i class="fas fa-plus"></i> Add to Playlist
-    </div>
-    
-    <div id="download-toggle-btn" class="menu-item" onclick="handleDownload()">
-        <i class="fas fa-arrow-down"></i> Download
-    </div>
-    
-    <div class="menu-item" onclick="handleMenuChangeCover()">
-        <i class="fas fa-image"></i> Change Cover
-    </div>
-    
-    <div class="menu-item" onclick="handleDeleteSong()" style="color: #ff3b30; border-top: 1px solid rgba(255,255,255,0.1);">
-        <i class="fas fa-trash-alt"></i> Delete from Library
-    </div>
-</div>
+  $("device").onchange=function(){devIdx=+this.value;store.set("ptb-dev",devIdx);fit();run()};
+  $("rotate").onclick=function(){land=!land;fit();run()};
+  $("reload").onclick=function(){$("log").innerHTML="";run()};
+  $("clear").onclick=function(){$("log").innerHTML=""};
+  $("toggleCon").onclick=function(){
+    var open=document.querySelector(".con").classList.toggle("open");
+    this.setAttribute("aria-pressed",String(open));
+    this.style.borderColor=open?"var(--accent)":"";
+  };
+  $("reset").onclick=function(){
+    if(confirm("Replace your code with the sample app?")){
+      src=JSON.parse(JSON.stringify(SAMPLE));
+      store.set("ptb-src",JSON.stringify(src));
+      Object.keys(H).forEach(function(k){H[k]={u:[],r:[],last:null,t:0,ty:""}});
+      loadTab();$("log").innerHTML="";run();
+    }
+  };
+  $("theme").onclick=function(){var r=document.documentElement,dark=getComputedStyle(r).colorScheme==="dark";r.setAttribute("data-theme",dark?"light":"dark")};
 
-<div id="playlist-sheet" class="playlist-selection-sheet"></div>
+  function view(v){document.body.dataset.view=v;$("vCode").setAttribute("aria-pressed",v==="code");$("vPrev").setAttribute("aria-pressed",v==="preview");if(v==="preview")requestAnimationFrame(fit)}
+  $("vCode").onclick=function(){view("code")};
+  $("vPrev").onclick=function(){view("preview")};
 
+  window.addEventListener("message",function(e){
+    if(e.source!==$("frame").contentWindow||!e.data||!e.data.ptb)return;
+    var d=e.data,li=document.createElement("li"),l=$("log");
+    li.className=d.t==="error"?"error":d.t==="warn"?"warn":"";
+    if(d.t==="error"){
+      var msg=String(d.m).replace(/^Uncaught\s+/,"").replace(/^Script error\.?$/,"Script error: the browser hid the details. Check the JS for typos, then press Run."),loc=d.loc?mapLoc(d.loc):null,h=hint(msg);
+      var m=document.createElement("div");m.className="er-m";m.textContent=msg;li.appendChild(m);
+      if(h){var hd=document.createElement("div");hd.className="er-h";hd.textContent=h;li.appendChild(hd)}
+      if(loc){
+        var b=document.createElement("button");b.className="jump";
+        b.textContent="Go to "+loc.tab.toUpperCase()+" line "+loc.line+(loc.col?", col "+loc.col:"");
+        b.onclick=function(){jump(loc)};li.appendChild(b);
+        var tb=document.querySelector('.tabs [data-t="'+loc.tab+'"]');if(tb)tb.classList.add("has-err");
+      }
+      if(!lastErr){
+        lastErr={msg:msg,loc:loc};
+        var p=$("errpill");$("errbar").hidden=false;p.textContent="Error: "+msg.slice(0,120)+(loc?" · "+loc.tab.toUpperCase()+" line "+loc.line:"");p.hidden=false;
+      }
+    }else li.textContent=d.m;
+    l.appendChild(li);l.scrollTop=l.scrollHeight;
+    while(l.children.length>200)l.removeChild(l.firstChild);
+  });
 
-
-<div id="import-menu-overlay" class="import-overlay" onclick="hideImportMenu()">
-    <div class="apple-action-sheet" onclick="event.stopPropagation()">
-        
-           <div class="action-group">
-            <div class="action-item" onclick="document.getElementById('direct-local-import').click(); hideImportMenu();">
-                <i class="fas fa-file-audio"></i> <span>Choose Files</span>
-            </div>
-            
-            <div class="action-item" onclick="handleAuthClick(); hideImportMenu();" style="color: #4285F4;">
-                <i class="fab fa-google-drive"></i> <span>Drive Songs</span>
-            </div>
-
-            <div class="action-item" onclick="createPicker('folder'); hideImportMenu();" style="color: #4285F4; border-top: 1px solid #333;">
-                <i class="fas fa-folder-plus"></i> <span>Drive Folder</span>
-            </div>
-            
-                      <div class="action-item" onclick="openCloudPanel(); hideImportMenu();" style="border-top: 1px solid #333;">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="#3448C5" style="margin-right: 12px; vertical-align: middle; display: inline-block;">
-                    <path d="M17.5,19c-3.037,0-5.5-2.463-5.5-5.5c0-0.07,0.003-0.14,0.007-0.209C10.662,12.781,9.088,12,7.312,12 C4.378,12,2,14.378,2,17.312C2,20.247,4.378,22,7.312,22h10.188C19.986,22,22,19.986,22,17.5S19.986,13,17.5,13 c-0.174,0-0.344,0.011-0.51,0.032C16.48,10.62,14.453,9,12,9c-2.31,0-4.24,1.436-5.013,3.465C7.113,12.488,7.212,12.5,7.312,12.5 c2.115,0,3.957,1.192,4.896,2.949C12.338,15.346,12.417,15.253,12.5,15.166C13.438,14.131,14.881,13.5,16.5,13.5 c2.485,0,4.5,2.015,4.5,4.5S18.985,22.5,16.5,22.5H16.5z"/>
-                </svg>
-                <span>Cloudinary Library</span>
-            </div>
-        </div>
-    </div>
-</div>
-
-<div id="settings-modal" class="overlay" style="display:none; z-index: 50000 !important;">
-    <div class="modal-content" style="background: rgba(28, 28, 30, 0.95); backdrop-filter: blur(25px); border: 0.5px solid rgba(255,255,255,0.1); border-radius: 25px;">
-        <div class="modal-header" style="text-align: center;">
-            <i class="fas fa-tools" style="font-size: 30px; color: #ff3b30; margin-bottom: 15px;"></i>
-            <h3>Developer Settings</h3>
-            <p style="font-size: 13px; color: #8e8e93;">Google Cloud Credentials yahan set karein.</p>
-        </div>
-        
-        <div class="modal-body" style="margin-top: 20px;">
-            <div style="margin-bottom: 15px;">
-                <label style="font-size: 11px; color: #ff3b30; font-weight: bold; margin-left: 5px;">GOOGLE API KEY</label>
-                <input type="password" id="user-api-key" placeholder="AIzaSy..." style="width: 100%; padding: 14px; background: #1c1c1e; border: 1px solid #333; color: #fff; border-radius: 12px; margin-top: 5px; box-sizing: border-box;">
-            </div>
-            
-            <div style="margin-bottom: 10px;">
-                <label style="font-size: 11px; color: #ff3b30; font-weight: bold; margin-left: 5px;">OAUTH CLIENT ID</label>
-                <input type="text" id="user-client-id" placeholder="Client ID yahan paste karein..." style="width: 100%; padding: 14px; background: #1c1c1e; border: 1px solid #333; color: #fff; border-radius: 12px; margin-top: 5px; box-sizing: border-box;">
-            </div>
-        </div>
-
-              <div class="modal-footer" style="display: flex; gap: 12px; margin-top: 25px;">
-            <button class="btn-outline" onclick="closeSettings()" style="flex: 1; border-radius: 15px; border: 1px solid #444; padding: 12px;">Cancel</button>
-            <button class="btn-green" onclick="saveSettings()" style="flex: 1; background: #ff3b30; border-radius: 15px; border: none; padding: 12px; font-weight: bold;">Save & Sync</button>
-        </div>
-    </div>
-</div>
-
-<div id="cloud-panel" style="position: fixed; bottom: -100%; left: 0; width: 100%; height: 75vh; background: rgba(28, 28, 30, 0.98); backdrop-filter: blur(25px); border-radius: 30px 30px 0 0; z-index: 99999; transition: bottom 0.5s cubic-bezier(0.25, 1, 0.5, 1); padding: 25px; color: white; box-shadow: 0 -10px 40px rgba(0,0,0,0.8); box-sizing: border-box;">
-    
-    <div onclick="closeCloudPanel()" style="width: 40px; height: 5px; background: rgba(255,255,255,0.2); border-radius: 10px; margin: 0 auto 25px; cursor: pointer;"></div>
-    
-    <div style="text-align: left; margin-bottom: 25px;">
-        <h2 style="margin: 0; font-size: 24px; font-family: -apple-system, sans-serif;"> Cloud Music</h2>
-        <p style="margin: 5px 0 0; color: #8e8e93; font-size: 14px;">Connected: <span style="color:#3448C5; font-weight: bold;">dh7lsxevl</span></p>
-    </div>
-
-    <div style="background: rgba(255,255,255,0.05); padding: 20px; border-radius: 20px; margin-bottom: 25px; text-align: center;">
-        <p id="sync-msg" style="margin-bottom: 15px; font-size: 13px; color: #ccc;">Scan your Cloudinary folder to update library.</p>
-        <button onclick="startCloudSync()" style="width: 100%; padding: 15px; background: #3448C5; color: white; border: none; border-radius: 12px; font-weight: bold; font-size: 16px; cursor: pointer;">
-            Sync Folder ⚡️
-        </button>
-    </div>
-
-    <div style="overflow-y: auto; height: calc(100% - 220px);">
-        <ul id="cloud-songs-list" style="list-style: none; padding: 0; margin: 0;">
-            <div style="text-align: center; color: #555; margin-top: 40px;">
-                <i class="fas fa-cloud" style="font-size: 40px; opacity: 0.3; margin-bottom: 10px;"></i>
-                <p>No songs synced yet</p>
-            </div>
-        </ul>
-    </div>
-</div>
-
-<div id="panel-overlay" onclick="closeCloudPanel()" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); display: none; z-index: 99998; backdrop-filter: blur(4px);"></div>
-<script src="script.js"></script>
-    <script>
-        // 1. SMART INTRO CONTROL
-        window.addEventListener('load', () => {
-            const intro = document.getElementById('intro-screen');
-            const mainApp = document.getElementById('main-app');
-
-            // Kam se kam 3 second ka wait ( Music animation poora hone ke liye)
-            setTimeout(() => {
-                if(intro) {
-                    intro.style.opacity = '0'; // Parda fade hoga
-                    
-                    setTimeout(() => {
-                        intro.style.display = 'none'; // Intro ko hatao
-                        if(mainApp) {
-                            mainApp.style.opacity = '1';  // Player reveal
-                            mainApp.style.pointerEvents = 'auto'; // Touch enable
-                        }
-                    }, 800); // 0.8s transition time
-                }
-            }, 3000); 
-
-            // 2. SERVICE WORKER REGISTRATION
-            if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.register('sw.js')
-                .then(() => console.log(" Service Worker Registered"))
-                .catch(err => console.log("SW Error:", err));
-            }
-        });
-    </script>
+  loadTab();fit();run();
+})();
+</script>
 </body>
 </html>
