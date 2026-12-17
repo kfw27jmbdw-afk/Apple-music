@@ -5859,10 +5859,10 @@ setInterval(() => {
                 sdPill(localPx + eps.yx, shell.xy, shell.zw) - sdPill(localPx - eps.yx, shell.xy, shell.zw)
             ) + 1e-5);
 
-            float rimWidth = shell.w * 0.08;
+            float rimWidth = shell.w * 0.34;
             float rim = smoothstep(-rimWidth, 0.0, dOuter);
-            float bend = rim * rim;
-            vec2 offset = -gradOuter * (bend * 14.0) + (shell.xy - localPx) * 0.03;
+            float bend = rim * rim * rim;
+            vec2 offset = -gradOuter * (bend * 46.0) + (shell.xy - localPx) * 0.08;
 
             float inPill = 0.0;
             float pillHighlight = 0.0;
@@ -5874,16 +5874,16 @@ setInterval(() => {
                         sdPill(localPx + eps.xy, u_pill.xy, u_pill.zw) - sdPill(localPx - eps.xy, u_pill.xy, u_pill.zw),
                         sdPill(localPx + eps.yx, u_pill.xy, u_pill.zw) - sdPill(localPx - eps.yx, u_pill.xy, u_pill.zw)
                     ) + 1e-5);
-                    float rimP = smoothstep(-u_pill.w * 0.36, 0.0, dPill);
+                    float rimP = smoothstep(-u_pill.w * 0.48, 0.0, dPill);
                     float bendP = rimP * rimP;
-                    offset += (-gradPill * (bendP * 1.0) + (u_pill.xy - localPx) * 0.06) * u_pillAlpha;
-                    pillHighlight = smoothstep(-2.0, 0.0, dPill) * 0.28 * u_pillAlpha;
+                    offset += (-gradPill * (bendP * 18.0) + (u_pill.xy - localPx) * 0.12) * u_pillAlpha;
+                    pillHighlight = smoothstep(-2.4, 0.0, dPill) * 0.34 * u_pillAlpha;
                 }
             }
 
             vec2 screenPx = u_origin + localPx;
-            float blurR = 3.2; // Ab kam blur par bhi smooth & crisp lagega
-            float disp = 1.0 + (bend * 0.28);
+            float blurR = 2.0;
+            float disp = 1.0 + (bend * 0.85);
 
             vec3 c0 = vec3(
                 sampleBg(screenPx + offset * disp).r,
@@ -5900,7 +5900,6 @@ setInterval(() => {
             vec3 c8 = sampleBg(screenPx + offset + vec2(-blurR * 0.7, -blurR * 0.7));
             vec3 col = (c0 * 2.0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8) / 10.0;
 
-
             col = mix(col, vec3(1.0), 0.05 + inPill * 0.07);
             float topSheen = smoothstep(u_size.y * 0.38, 0.0, localPx.y) * 0.08;
             col += vec3(topSheen + smoothstep(-2.2, 0.0, dOuter) * 0.26 + pillHighlight);
@@ -5909,6 +5908,7 @@ setInterval(() => {
             fragColor = vec4(col, edgeAlpha);
         }
     `;
+
 
     function compile(type, src) {
         const s = gl.createShader(type);
