@@ -406,7 +406,7 @@ function renderRecentSearchHistoryTray(tray) {
             <h2 style="color: #ffffff; font-size: 20px; font-weight: 800; margin: 0; letter-spacing: -0.4px;">Recently Searched</h2>
             <span onclick="clearRecentSearchHistory()" style="color: #ff3b30; font-size: 13px; font-weight: 600; cursor: pointer;">Clear</span>
         </div>
-        <div id="recent-search-history-list"></div>
+        <div id="recent-search-history-list" style="height: auto !important; max-height: none !important; overflow: visible !important; padding-bottom: 120px !important;"></div>
     `;
 
     const listEl = document.getElementById('recent-search-history-list');
@@ -414,6 +414,7 @@ function renderRecentSearchHistoryTray(tray) {
         renderSearchRow(song.name, song.artist, song.img || defaultImg, song, 'cloudinary', listEl);
     });
 }
+
 
 function clearRecentSearchHistory() {
     recentSearchedSongs = [];
@@ -1584,11 +1585,10 @@ let currentModalIndices = [];
 
 async function renderPlaylist() {
     const container = document.getElementById('song-list-container');
-    if(!container) return;
-    
-    const cache = await caches.open('apple-music-v2');
+    if (!container) return;
+
     const isOffline = !navigator.onLine;
-    container.innerHTML = ""; 
+    const fragment = document.createDocumentFragment();
 
     for (let index = 0; index < playlist.length; index++) {
         const song = playlist[index];
@@ -1597,17 +1597,13 @@ async function renderPlaylist() {
         const div = document.createElement('div');
         div.className = "song-item";
         div.id = `browse-row-${index}`;
-        
-                div.dataset.songIdx = index;
+        div.dataset.songIdx = index;
+        div.style.contentVisibility = "auto";
+        div.style.containIntrinsicSize = "68px";
+
         const isCurrent = (index === currentIndex);
         const isPaused = isCurrent && audio && audio.paused;
         const isSelected = selectedSongIndices.has(index);
-
-        const isCached = await cache.match(song.url);
-        if (isOffline && !isCached) { 
-            div.style.opacity = "0.3"; 
-            div.style.pointerEvents = "none"; 
-        }
 
         if (isMultiSelectMode && isSelected) {
             div.style.background = "rgba(255, 59, 48, 0.14)";
@@ -1623,7 +1619,7 @@ async function renderPlaylist() {
                         <i class="${isSelected ? 'fas fa-check-circle' : 'far fa-circle'}"></i>
                     </div>
                 ` : ''}
-                <img src="${songImg}" style="flex-shrink: 0;">
+                <img src="${songImg}" loading="lazy" style="flex-shrink: 0;">
                 <div style="min-width: 0; flex: 1;">
                     <h4 style="color: ${isCurrent ? '#1DB954' : 'white'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${song.name || 'Unknown Title'}</h4>
                     <p style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${song.artist || 'Unknown Artist'}</p>
@@ -1660,54 +1656,109 @@ async function renderPlaylist() {
             }
         };
 
-        container.appendChild(div);
+        fragment.appendChild(div);
     }
-    
+
+    container.innerHTML = "";
+    container.appendChild(fragment);
+
     if (typeof updatePlayingUI === "function") {
         updatePlayingUI();
     }
+
+    // Offline cache check background mein parallel chalao
+    if (isOffline) {
+        caches.open('apple-music-v2').then(cache => {
+            playlist.forEach((song, idx) => {
+                if (!song || !song.url) return;
+                cache.match(song.url).then(isCached => {
+                    if (!isCached) {
+                        const row = document.getElementById(`browse-row-${idx}`);
+                        if (row) {
+                            row.style.opacity = "0.3";
+                            row.style.pointerEvents = "none";
+                        }
+                    }
+                });
+            });
+        }).catch(() => {});
+    }
 }
+
 
 
 
 
 
 /* =================  FIXED: SEEK BAR & LYRICS SYNC ENGINE ================= */
+let lastActiveLyricIdx = -1;
+let lastActiveLyricEl = null;
+
+function resetLyricsScrollState() {
+    lastActiveLyricIdx = -1;
+    lastActiveLyricEl = null;
+    const scroller = document.getElementById('lyrics-scroller');
+    if (scroller) {
+        scroller.style.transform = '';
+        scroller.style.transition = '';
+    }
+    const container = document.getElementById('synced-lyrics-view');
+    if (container) container.scrollTop = 0;
+}
+
 if (audio) {
     audio.ontimeupdate = () => {
-        if (audio.duration) {
-            const seekBar = document.getElementById('seek-bar');
-            const currentText = document.getElementById('current');
-            const durationText = document.getElementById('duration');
+        if (!audio.duration) return;
 
-            // 1. Progress Bar & Time Update
-            if (seekBar) seekBar.value = (audio.currentTime / audio.duration) * 100;
-            if (currentText) currentText.innerText = formatTime(audio.currentTime);
-            if (durationText) durationText.innerText = formatTime(audio.duration);
+        const seekBar = document.getElementById('seek-bar');
+        const currentText = document.getElementById('current');
+        const durationText = document.getElementById('duration');
 
-            // 2.  LYRICS SCROLL ENGINE
-            if (typeof currentLyrics !== 'undefined' && currentLyrics.length > 0) {
-                const currentTime = audio.currentTime;
-                const activeLine = currentLyrics.find((l, i) => 
-                    currentTime >= l.time && (!currentLyrics[i+1] || currentTime < currentLyrics[i+1].time)
-                );
+        // 1. Progress Bar & Time Update
+        if (seekBar) seekBar.value = (audio.currentTime / audio.duration) * 100;
+        if (currentText) currentText.innerText = formatTime(audio.currentTime);
+        if (durationText) durationText.innerText = formatTime(audio.duration);
 
-                if (activeLine) {
-                    document.querySelectorAll('.lyric-line').forEach(l => l.classList.remove('active'));
-                    const el = document.getElementById(`line-${activeLine.index}`);
-                    if (el) {
-                        el.classList.add('active');
-                        const container = document.getElementById('synced-lyrics-view');
-                        if (container) {
-                            const scrollPos = el.offsetTop - (container.offsetHeight / 2) + (el.offsetHeight / 2);
-                            container.scrollTo({ top: scrollPos, behavior: 'smooth' });
-                        }
-                    }
+        // 2.  CLEAN CACHED LYRICS SCROLL ENGINE
+        if (typeof currentLyrics !== 'undefined' && currentLyrics.length > 0) {
+            const currentTime = audio.currentTime;
+            let activeLine = null;
+
+            for (let i = 0; i < currentLyrics.length; i++) {
+                const line = currentLyrics[i];
+                const next = currentLyrics[i + 1];
+                if (currentTime >= line.time && (!next || currentTime < next.time)) {
+                    activeLine = line;
+                    break;
+                }
+            }
+
+            // Sirf tabhi update karo jab line ACTUALLY change ho
+            if (activeLine && activeLine.index !== lastActiveLyricIdx) {
+                if (lastActiveLyricEl) lastActiveLyricEl.classList.remove('active');
+
+                const el = document.getElementById(`line-${activeLine.index}`);
+                const container = document.getElementById('synced-lyrics-view');
+                const scroller = document.getElementById('lyrics-scroller');
+
+                if (el && container && scroller) {
+                    el.classList.add('active');
+                    scroller.style.transform = '';
+                    scroller.style.transition = '';
+                    container.style.overflowY = 'auto';
+
+                    const scrollPos = el.offsetTop - (container.clientHeight / 2) + (el.offsetHeight / 2);
+                    container.scrollTo({ top: Math.max(0, scrollPos), behavior: 'smooth' });
+
+                    lastActiveLyricIdx = activeLine.index;
+                    lastActiveLyricEl = el;
                 }
             }
         }
     };
 }
+
+
 
 // Drag karne par gaana aage-piche karne ke liye
 function seekSong() { 
@@ -2429,13 +2480,18 @@ function openSearchStack() {
             position: fixed !important;
             top: 0 !important;
             left: 0 !important;
-            width: 100vw !important;
-            height: 100vh !important;
-            background: #000 !important; 
-            z-index: 19000 !important; /* Mini player (20001) iske upar rahega */
+            right: 0 !important;
+            bottom: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            box-sizing: border-box !important;
+            background: #000000 !important;
+            z-index: 19000 !important;
             overflow-y: auto !important;
-            padding: 80px 0 160px 0 !important;
+            -webkit-overflow-scrolling: touch !important;
+            padding: 20px 0 90px 0 !important;
         `;
+
         tray.innerHTML = '<div style="padding:100px 40px; text-align:center; color:#444; font-size:15px; font-weight:500;"> Search for your favorite music...</div>';
     }
 
@@ -2490,7 +2546,9 @@ window.handleHybridSearch = async function() {
         background: #000000 !important;
         z-index: 19000 !important;
         overflow-y: auto !important;
-        padding: 20px 0 160px 0 !important;
+
+        padding: 20px 0 90px 0 !important;
+
     `;
 
 
@@ -3875,6 +3933,8 @@ function parseLRC(lrcContent) {
     const scroller = document.getElementById('lyrics-scroller');
     scroller.innerHTML = ''; 
 
+    if (typeof resetLyricsScrollState === 'function') resetLyricsScrollState();
+
     lines.forEach((line, index) => {
         // [00:12.34] Format ko pakadne ke liye regex
         const match = line.match(/\[(\d+):(\d+\.\d+)\](.*)/);
@@ -5236,6 +5296,9 @@ setInterval(() => {
 
         const visibleCards = document.querySelectorAll('.home-card, .song-item, .playlist-card');
         visibleCards.forEach((el) => {
+
+            if (isSearchOpen && !el.closest('#global-search-results')) return;
+
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0 || rect.bottom < -80 || rect.top > vh + 80) return;
 
@@ -5425,6 +5488,8 @@ setInterval(() => {
         pillSpring.tx = target.x;
         pillSpring.tw = target.w;
 
+        if (typeof wakeDock === 'function') wakeDock();
+
         const navObj = navItems.find(i => i.value === nextTab);
         if (changed && triggerSwitch && navObj && typeof switchTab === 'function') {
             switchTab(navObj.appTab);
@@ -5498,6 +5563,16 @@ setInterval(() => {
         searchOpen = true;
         morphSpring.target = 1;
 
+        // 1. Dock morph turant start karo (Zero delay)
+        if (typeof wakeDock === 'function') wakeDock();
+
+        // 2. Background screens (Home/Browse/Library) turant hide karo taaki neeche na dikhein
+        document.body.classList.add('search-active');
+        ['home-screen', 'playlist-screen', 'library-screen'].forEach(id => {
+            const sc = document.getElementById(id);
+            if (sc) sc.style.setProperty('visibility', 'hidden', 'important');
+        });
+
         let tray = document.getElementById('global-search-results');
         if (!tray) {
             tray = document.createElement('div');
@@ -5507,25 +5582,35 @@ setInterval(() => {
             document.body.appendChild(tray);
         }
 
-    tray.style.cssText = `
-        display: block !important;
-        position: fixed !important;
-        inset: 0 !important;
-        width: 100vw !important;
-        height: 100dvh !important;
-        background: #000000 !important;
-        z-index: 19000 !important;
-        overflow-y: auto !important;
-        padding: 20px 0 160px 0 !important;
-    `;
+        tray.style.cssText = `
+            display: block !important;
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            box-sizing: border-box !important;
+            background: #000000 !important;
+            z-index: 19000 !important;
+            overflow-y: auto !important;
+            -webkit-overflow-scrolling: touch !important;
+            padding: 20px 0 90px 0 !important;
+        `;
 
-        renderRecentSearchHistoryTray(tray);
 
+        // 3. Heavy recent-history render ko agle frame par daalo taaki morph freeze na ho
+        requestAnimationFrame(() => {
+            if (isSearchOpen && typeof renderRecentSearchHistoryTray === 'function') {
+                renderRecentSearchHistoryTray(tray);
+            }
+            if (typeof scheduleSnapshot === 'function') scheduleSnapshot(0);
+        });
 
-        dockInput.focus();
-        setTimeout(() => dockInput.focus(), 80);
+        // 4. Single clean focus (iOS gesture ke andar)
+        dockInput.focus({ preventScroll: true });
     }
-
 
 
     function closeMorphSearch(e) {
@@ -5533,18 +5618,20 @@ setInterval(() => {
         isSearchOpen = false;
         searchOpen = false;
         morphSpring.target = 0;
+
+        // Turant close morph start karo
+        if (typeof wakeDock === 'function') wakeDock();
+
         dockInput.blur();
         dockInput.value = '';
         clearBtn.classList.remove('visible');
 
         const legacyInput = document.getElementById('app-search-input');
         if (legacyInput) legacyInput.value = '';
-        if (typeof closeSearchStack === 'function') closeSearchStack();
 
-        document.querySelectorAll('#global-search-results').forEach(tr => {
-            tr.style.setProperty('display', 'none', 'important');
-            tr.innerHTML = '';
-        });
+        // Tray ko turant hide karo, DOM cleanup thoda baad mein
+        const tray = document.getElementById('global-search-results');
+        if (tray) tray.style.setProperty('display', 'none', 'important');
 
         document.body.classList.remove('search-active');
         ['home-screen', 'playlist-screen', 'library-screen'].forEach(id => {
@@ -5552,7 +5639,11 @@ setInterval(() => {
             if (sc) sc.style.removeProperty('visibility');
         });
 
-        scheduleSnapshot(0);
+        setTimeout(() => {
+            if (!isSearchOpen && tray) tray.innerHTML = '';
+            if (typeof closeSearchStack === 'function') closeSearchStack();
+            scheduleSnapshot(0);
+        }, 180);
     }
 
     searchTrigger.addEventListener('click', openMorphSearch);
@@ -5756,7 +5847,17 @@ setInterval(() => {
         triggerLiveSnapshot(true);
     });
 
-    // 5. Unified 120fps Spring Physics Loop
+    // 5. Unified 120fps Spring Physics Loop (With Idle-Sleep Mode)
+    let rafId = null;
+    let isLoopActive = false;
+
+    function wakeDock() {
+        if (!isLoopActive) {
+            isLoopActive = true;
+            rafId = requestAnimationFrame(animate);
+        }
+    }
+
     function animate() {
         morphSpring.v = (morphSpring.v + (morphSpring.target - morphSpring.t) * 0.22) * 0.72;
         morphSpring.t += morphSpring.v;
@@ -5803,8 +5904,10 @@ setInterval(() => {
         indicator.style.opacity = tabFade;
         indicator.style.transform = `translate3d(${renderX}px, 0, 0)`;
 
+        const needsTexUpload = (uploadedVersion !== ambientVersion);
+
         if (gl) {
-            if (uploadedVersion !== ambientVersion) {
+            if (needsTexUpload) {
                 gl.bindTexture(gl.TEXTURE_2D, tex);
                 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ambientCanvas);
                 uploadedVersion = ambientVersion;
@@ -5828,7 +5931,30 @@ setInterval(() => {
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
 
-        requestAnimationFrame(animate);
+        const isSettled =
+            !isDraggingPill &&
+            !needsTexUpload &&
+            Math.abs(morphSpring.v) < 0.001 &&
+            Math.abs(morphSpring.target - morphSpring.t) < 0.001 &&
+            Math.abs(pillSpring.vx) < 0.05 &&
+            Math.abs(pillSpring.tx - pillSpring.x) < 0.1 &&
+            Math.abs(pillSpring.vw) < 0.05 &&
+            Math.abs(pillSpring.tw - pillSpring.w) < 0.1;
+
+        if (isSettled) {
+            isLoopActive = false;
+            rafId = null;
+        } else {
+            rafId = requestAnimationFrame(animate);
+        }
     }
-    requestAnimationFrame(animate);
+
+    // Wake dock on any interaction or scroll
+    document.addEventListener('scroll', wakeDock, { passive: true, capture: true });
+    dock.addEventListener('touchstart', wakeDock, { passive: true });
+    dock.addEventListener('touchmove', wakeDock, { passive: true });
+    dock.addEventListener('click', wakeDock);
+    window.addEventListener('resize', wakeDock);
+
+    wakeDock();
 })();
