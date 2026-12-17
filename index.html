@@ -65,6 +65,14 @@
         </div> </div> <div id="song-list-container"></div>
 </div> <div id="player-screen">
 
+    <!--  SPOTIFY-STYLE YT SHORT CANVAS -->
+    <iframe id="canvas-yt-frame"
+        allow="autoplay; encrypted-media; picture-in-picture"
+        referrerpolicy="strict-origin-when-cross-origin"
+        playsinline>
+    </iframe>
+    <div id="canvas-bg-scrim"></div>
+
    
 
     <div class="drag-handle" id="drag-area">
@@ -75,7 +83,8 @@
         <div class="top-bar">
             <i class="fas fa-chevron-down" onclick="minimizePlayer()"></i>
             <span id="nav-playlist-name"></span>
-            <i class="fas fa-ellipsis-h" onclick="toggleMenu()"></i>
+            <i class="fas fa-ellipsis-h" onclick="toggleMenu(event)"></i>
+
             
             <div id="side-menu" class="hidden-menu">
                 <label for="cover-upload" style="cursor:pointer; display:block; padding: 5px 0;">
@@ -252,6 +261,10 @@
     
     <div class="menu-item" onclick="handleMenuChangeCover()">
         <i class="fas fa-image"></i> Change Cover
+    </div>
+
+    <div class="menu-item" onclick="setSongYtCanvas()">
+        <i class="fas fa-film"></i> Set Video Canvas
     </div>
     
     <div class="menu-item" onclick="handleDeleteSong()" style="color: #ff3b30; border-top: 1px solid rgba(255,255,255,0.1);">
