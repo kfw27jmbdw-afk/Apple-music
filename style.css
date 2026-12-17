@@ -1985,4 +1985,62 @@ nav, .bottom-nav, .nav-wrapper, .bottom-bar, footer {
 }
 
 
+/* =================  YT SHORT VIDEO CANVAS ================= */
+#player-screen {
+    position: fixed;
+    overflow: hidden;
+}
+
+#canvas-yt-frame {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 118vw;
+    height: 118dvh;
+    transform: translate(-50%, -50%) scale(1.08);
+    border: none;
+    pointer-events: none; /* Single-tap play/pause controls block karne ke liye */
+    z-index: 0;
+    opacity: 0;
+    transition: opacity 0.45s ease;
+}
+
+#canvas-yt-frame.active {
+    opacity: 1;
+}
+
+#canvas-bg-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    opacity: 0;
+    background: linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0.48) 0%,
+        rgba(0, 0, 0, 0.12) 38%,
+        rgba(0, 0, 0, 0.76) 72%,
+        rgba(0, 0, 0, 0.96) 100%
+    );
+    transition: opacity 0.45s ease;
+}
+
+#canvas-bg-scrim.active {
+    opacity: 1;
+}
+
+/* Saare player controls video ke upar rakho */
+#player-screen > *:not(#canvas-yt-frame):not(#canvas-bg-scrim) {
+    position: relative;
+    z-index: 2;
+}
+
+/* Jab video canvas active ho toh static square cover art chhupa do */
+#player-screen.has-canvas .banner-container {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.35s ease;
+}
+
+
 
