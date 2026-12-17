@@ -679,39 +679,28 @@ body {
     height: 50px !important;
     border-radius: 6px !important;
 }
-/* Search results ko forcefully dikhane ke liye */
-#global-search-results {
-    padding-bottom: 20px;
-}
-
+/* Search results ko full-screen bina kisi cut ke dikhane ke liye */
 #global-search-results {
     position: fixed !important;
-    bottom: 85px !important; /* Bottom tabs (75px) + 10px gap */
-    left: 10px !important;
-    right: 10px !important;
-    width: calc(100% - 20px) !important;
-    background: rgba(28, 28, 30, 0.98) !important; /* Apple Dark Grey */
-    backdrop-filter: blur(20px); /* Premium look */
-    z-index: 20000 !important;
-    max-height: 60vh;
-    overflow-y: auto;
-    border-radius: 20px !important; /* Charo taraf se rounded */
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
-    box-shadow: 0 -15px 40px rgba(0,0,0,0.6) !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding-bottom: 90px !important;
+    background: #000000 !important;
+    border-radius: 0 !important;
+    border: none !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    box-sizing: border-box !important;
+    z-index: 19000 !important;
+    display: none;
 }
 
-#global-search-results {
-    position: fixed !important; 
-    bottom: 85px !important; /* Navigation bar ke theek upar */
-    left: 12px !important;
-    right: 12px !important;
-    width: auto !important; /* Left/Right se space lene do */
-    background: rgba(28, 28, 30, 0.98) !important;
-    backdrop-filter: blur(20px) !important;
-    z-index: 2147483647 !important; /* Maximum possible z-index */
-    border-radius: 20px !important;
-    display: none; /* JS isey handle karega */
-}
 
 /* 1. Modal ko Player Screen ke upar laane ke liye */
 /* ---  UPDATED OVERLAY SYSTEM (CLAUDE + GHOST FIX) --- */
@@ -1935,6 +1924,5 @@ nav, .bottom-nav, .nav-wrapper, .bottom-bar, footer {
     height: 0 !important;
     background: transparent !important;
 }
-
 
 
