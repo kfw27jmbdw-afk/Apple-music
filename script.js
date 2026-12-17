@@ -1380,6 +1380,76 @@ function maximizePlayer() {
     if(mini) mini.classList.add('hidden');
 }
 
+/* =================  BACKGROUND PRE-BUFFER ENGINE ================= */
+let preBufferAudio = new Audio();
+preBufferAudio.preload = 'auto';
+preBufferAudio.volume = 0;
+let lastPreBufferedUrl = '';
+
+function resolveWebAudioUrl(song) {
+    if (!song || !song.url || song.isDrive || song.isLocal) return null;
+    if (song.url.startsWith('http') || song.url.startsWith('music/')) {
+        return song.url;
+    }
+    try {
+        let base64String = song.url.trim();
+        while (base64String.length % 4 !== 0) { base64String += '='; }
+        return atob(base64String);
+    } catch (e) {
+        return null;
+    }
+}
+
+function getPredictedNextIndex() {
+    if (!Array.isArray(playlist) || playlist.length <= 1) return -1;
+
+    if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'playlist') {
+        const plIndices = typeof getActivePlaylistIndices === 'function' ? getActivePlaylistIndices() : [];
+        if (plIndices.length > 0 && !isPlaylistShuffled) {
+            const pos = plIndices.indexOf(currentIndex);
+            if (pos !== -1) return plIndices[(pos + 1) % plIndices.length];
+        }
+    }
+
+    return (currentIndex + 1) % playlist.length;
+}
+
+function preBufferNextTrack() {
+    try {
+        let nextSongObj = null;
+
+        // Smart Shuffle mode mein queue ka pehla gaana pre-buffer karo
+        if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart' && Array.isArray(ytUpNextQueue) && ytUpNextQueue.length > 0) {
+            nextSongObj = ytUpNextQueue[0].resolvedTrack || null;
+        } else {
+            const nextIdx = getPredictedNextIndex();
+            if (nextIdx !== -1) nextSongObj = playlist[nextIdx];
+        }
+
+        if (!nextSongObj) return;
+
+        // 1. Cover Art pre-load
+        if (nextSongObj.img) {
+            const imgPre = new Image();
+            imgPre.src = nextSongObj.img;
+        }
+
+        // 2. Lyrics offline vault mein silent pre-fetch
+        if (typeof fetchAndSaveLyricsOffline === 'function' && nextSongObj.name) {
+            fetchAndSaveLyricsOffline(nextSongObj.artist, nextSongObj.name);
+        }
+
+        // 3. Audio stream pre-buffer (Safari/Chrome cache warm-up)
+        const nextUrl = resolveWebAudioUrl(nextSongObj);
+        if (nextUrl && nextUrl !== lastPreBufferedUrl) {
+            lastPreBufferedUrl = nextUrl;
+            preBufferAudio.src = nextUrl;
+            preBufferAudio.load();
+        }
+    } catch (e) {
+        // Silent fail taaki current playback par koi asar na pade
+    }
+}
 
 
 /* =================  CORE PLAYER LOGIC (RELOAD & LAG FIX) ================= */
@@ -1508,6 +1578,11 @@ SongMindEngine.ensureTag(s);
                 audio.src = decodedURL;
         audio.load();
         audio.play().then(() => updatePlayIcons(true)).catch(() => updatePlayIcons(false));
+
+        // Current song chalne ke 2 sec baad next song background mein pre-buffer karo
+        setTimeout(() => {
+            if (typeof preBufferNextTrack === 'function') preBufferNextTrack();
+        }, 2000);
 
         // Agar YT Brain mode active hai toh background mein YouTube se Up Next fetch karo
                                         if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart') {
@@ -5218,7 +5293,7 @@ setInterval(() => {
     document.head.appendChild(style);
 
     // 2. Real-Time Live Snapshot (Headings + Cards + Posters)
-    const TEX_SIZE = 256;
+    const TEX_SIZE = 512;
     const ambientCanvas = document.createElement('canvas');
     ambientCanvas.width = TEX_SIZE;
     ambientCanvas.height = TEX_SIZE;
@@ -5336,12 +5411,14 @@ setInterval(() => {
 
     function triggerLiveSnapshot(force = false) {
         const now = performance.now();
-        if (force || now - lastSnapshotTime >= 0) {
+        // Scroll ke dauran GPU u_scrollDelta se 120fps shift hoga; DOM snapshot sirf 45ms gap par update hoga
+        if (force || now - lastSnapshotTime >= 45) {
             paintLiveSceneSnapshot();
         }
         if (trailingTimer) clearTimeout(trailingTimer);
-        trailingTimer = setTimeout(paintLiveSceneSnapshot, 0);
+        trailingTimer = setTimeout(paintLiveSceneSnapshot, 80);
     }
+
 
     function scheduleSnapshot(delay = 50) {
         triggerLiveSnapshot(delay === 0);
@@ -5774,19 +5851,24 @@ setInterval(() => {
             }
 
             vec2 screenPx = u_origin + localPx;
-            float blurR = 10.2;
-            float disp = 1.0 + (bend * 0.35);
+            float blurR = 3.2; // Ab kam blur par bhi smooth & crisp lagega
+            float disp = 1.0 + (bend * 0.28);
 
             vec3 c0 = vec3(
                 sampleBg(screenPx + offset * disp).r,
                 sampleBg(screenPx + offset).g,
                 sampleBg(screenPx + offset / disp).b
             );
-            vec3 c1 = sampleBg(screenPx + offset + vec2(blurR, blurR));
-            vec3 c2 = sampleBg(screenPx + offset + vec2(-blurR, blurR));
-            vec3 c3 = sampleBg(screenPx + offset + vec2(blurR, -blurR));
-            vec3 c4 = sampleBg(screenPx + offset + vec2(-blurR, -blurR));
-            vec3 col = (c0 * 2.0 + c1 + c2 + c3 + c4) / 6.0;
+            vec3 c1 = sampleBg(screenPx + offset + vec2(blurR, 0.0));
+            vec3 c2 = sampleBg(screenPx + offset + vec2(-blurR, 0.0));
+            vec3 c3 = sampleBg(screenPx + offset + vec2(0.0, blurR));
+            vec3 c4 = sampleBg(screenPx + offset + vec2(0.0, -blurR));
+            vec3 c5 = sampleBg(screenPx + offset + vec2(blurR * 0.7, blurR * 0.7));
+            vec3 c6 = sampleBg(screenPx + offset + vec2(-blurR * 0.7, blurR * 0.7));
+            vec3 c7 = sampleBg(screenPx + offset + vec2(blurR * 0.7, -blurR * 0.7));
+            vec3 c8 = sampleBg(screenPx + offset + vec2(-blurR * 0.7, -blurR * 0.7));
+            vec3 col = (c0 * 2.0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8) / 10.0;
+
 
             col = mix(col, vec3(1.0), 0.05 + inPill * 0.07);
             float topSheen = smoothstep(u_size.y * 0.38, 0.0, localPx.y) * 0.08;
