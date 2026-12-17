@@ -1925,4 +1925,64 @@ nav, .bottom-nav, .nav-wrapper, .bottom-bar, footer {
     background: transparent !important;
 }
 
+/* =================  FULL PLAYER ALIGNMENT & MARQUEE ================= */
+.song-info-area {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 14px !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+}
+
+.song-info-area .meta {
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+    padding-right: 0 !important;
+    /* Smooth Apple-style fade before the + button */
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 90%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 0%, #000 90%, transparent 100%);
+}
+
+.plus-action-wrapper {
+    flex: 0 0 auto !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    margin-left: 2px !important;
+}
+
+#player-title,
+#player-artist {
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    display: block !important;
+    margin: 0 !important;
+    width: max-content !important;
+    will-change: transform;
+}
+
+#player-title {
+    margin-bottom: 3px !important;
+    line-height: 1.25 !important;
+}
+
+#player-artist {
+    line-height: 1.2 !important;
+}
+
+@keyframes am-marquee-pingpong {
+    0%, 15%   { transform: translateX(0); }
+    85%, 100% { transform: translateX(calc(-1 * var(--scroll-dist, 0px))); }
+}
+
+.am-marquee-active {
+    animation: am-marquee-pingpong var(--scroll-dur, 6s) ease-in-out infinite alternate;
+}
+
+
 
