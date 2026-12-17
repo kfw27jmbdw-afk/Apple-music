@@ -1517,6 +1517,9 @@ SongMindEngine.ensureTag(s);
     if(miniImg) miniImg.src = finalImg;
     
     updatePlayerAdaptiveColor(finalImg);
+
+    if (typeof updateYtCanvas === 'function') updateYtCanvas(s);
+
     updatePlayingUI(); 
     updateMediaSession(s);
 
@@ -6190,3 +6193,84 @@ setInterval(() => {
 
     wakeDock();
 })();
+/* =================  YT SHORT CANVAS ENGINE ================= */
+function extractYtCanvasId(url) {
+    if (!url) return '';
+    const match = url.match(/(?:shorts\/|youtu\.be\/|v=|embed\/)([A-Za-z0-9_-]{11})/);
+    return match ? match[1] : (url.trim().length === 11 ? url.trim() : '');
+}
+
+function updateYtCanvas(song) {
+    const frame = document.getElementById('canvas-yt-frame');
+    const scrim = document.getElementById('canvas-bg-scrim');
+    const pScreen = document.getElementById('player-screen');
+    if (!frame || !scrim || !pScreen) return;
+
+    const ytId = song && song.ytCanvasId ? extractYtCanvasId(song.ytCanvasId) : '';
+
+    if (ytId) {
+        const origin = (location.origin && location.origin !== 'null')
+            ? `&origin=${encodeURIComponent(location.origin)}`
+            : '';
+        const targetSrc = `https://www.youtube.com/embed/${ytId}?autoplay=1&mute=1&loop=1&playlist=${ytId}&controls=0&playsinline=1&rel=0&modestbranding=1${origin}`;
+
+        if (frame.dataset.currentId !== ytId) {
+            frame.src = targetSrc;
+            frame.dataset.currentId = ytId;
+        }
+        frame.classList.add('active');
+        scrim.classList.add('active');
+        pScreen.classList.add('has-canvas');
+    } else {
+        frame.src = '';
+        frame.dataset.currentId = '';
+        frame.classList.remove('active');
+        scrim.classList.remove('active');
+        pScreen.classList.remove('has-canvas');
+    }
+}
+
+function setSongYtCanvas() {
+    const menu = document.getElementById('song-options-menu');
+    if (menu) menu.style.display = 'none';
+
+    const targetIdx = (typeof selectedMenuIndex !== 'undefined' && selectedMenuIndex !== null)
+        ? selectedMenuIndex
+        : currentIndex;
+    const song = playlist[targetIdx];
+    if (!song) return;
+
+    const raw = prompt(`Paste YouTube Short link for "${song.name}" (leave empty to remove):`, song.ytCanvasId || '');
+    if (raw === null) return;
+
+    const id = extractYtCanvasId(raw.trim());
+    if (raw.trim() && !id) {
+        showTempMessage('Invalid YouTube Short link!');
+        return;
+    }
+
+    song.ytCanvasId = id || '';
+    if (typeof savePlaylistToDisk === 'function') savePlaylistToDisk();
+    if (targetIdx === currentIndex) updateYtCanvas(song);
+    showTempMessage(id ? ' Video Canvas Saved!' : ' Video Canvas Removed');
+}
+function toggleMenu(e) {
+    if (e) e.stopPropagation();
+    const menu = document.getElementById('song-options-menu');
+    if (!menu) {
+        alert('song-options-menu nahi mila!');
+        return;
+    }
+
+    const isOpen = menu.style.display === 'block';
+    if (isOpen) {
+        menu.style.display = 'none';
+    } else {
+        menu.style.display = 'block';
+        menu.style.position = 'fixed';
+        menu.style.top = '65px';
+        menu.style.right = '18px';
+        menu.style.zIndex = '999999';
+    }
+}
+
