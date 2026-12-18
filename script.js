@@ -6193,22 +6193,170 @@ setInterval(() => {
 
     wakeDock();
 })();
-/* =================  YT SHORT CANVAS ENGINE ================= */
+
 function extractYtCanvasId(url) {
     if (!url) return '';
     const match = url.match(/(?:shorts\/|youtu\.be\/|v=|embed\/)([A-Za-z0-9_-]{11})/);
     return match ? match[1] : (url.trim().length === 11 ? url.trim() : '');
 }
 
-function updateYtCanvas(song) {
+
+/* ============================================================================
+    HYBRID CANVAS ENGINE (CLOUDINARY + CACHE API + CLOUDFLARE KV SYNC)
+   ============================================================================ */
+
+let canvasVault = JSON.parse(localStorage.getItem('am_canvas_vault_v1') || '{}');
+
+// 1. Helper: Song ke liye unique vault key (Cloudflare sync ke liye)
+function getCanvasVaultKey(song) {
+    if (!song) return '';
+    if (song.cloudId) return `cloud:${song.cloudId}`;
+    if (song.driveId) return `drive:${song.driveId}`;
+    if (song.saavnId) return `saavn:${song.saavnId}`;
+    return `name:${(song.name || '').toLowerCase().trim()}__${(song.artist || '').toLowerCase().trim()}`;
+}
+
+// 2. Helper: YouTube ID Extractor
+function extractYtCanvasId(url) {
+    if (!url) return '';
+    const match = url.match(/(?:shorts\/|youtu\.be\/|v=|embed\/)([A-Za-z0-9_-]{11})/);
+    return match ? match[1] : (url.trim().length === 11 ? url.trim() : '');
+}
+
+// 3. Helper: Cloudinary Embed Link -> Optimized Raw .mp4 Auto-Converter
+function normalizeCanvasUrl(raw) {
+    let url = (raw || '').trim().replace(/^["']|["']$/g, '');
+    if (!url) return '';
+
+    if (url.includes('player.cloudinary.com/embed')) {
+        try {
+            const u = new URL(url);
+            const cloud = u.searchParams.get('cloud_name') || 'dh7lsxevl';
+            const pubId = u.searchParams.get('public_id');
+            if (pubId) {
+                return `https://res.cloudinary.com/${cloud}/video/upload/q_auto:good,w_720,ac_none,vc_auto/${pubId}.mp4`;
+            }
+        } catch (e) {}
+    }
+
+    if (url.includes('res.cloudinary.com') && url.includes('/video/upload/')) {
+        if (!url.includes('ac_none') && !url.includes('q_auto')) {
+            return url.replace('/video/upload/', '/video/upload/q_auto:good,w_720,ac_none,vc_auto/');
+        }
+    }
+
+    return url;
+}
+
+// 4. Cloudflare KV Push & Pull (Existing VAULT_URL use karta hai)
+async function pushCanvasVaultToCloud() {
+    localStorage.setItem('am_canvas_vault_v1', JSON.stringify(canvasVault));
+    try {
+        await fetch(VAULT_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ canvasVault })
+        });
+        console.log("☁️ Canvas Vault Synced to Cloudflare!");
+    } catch (e) {
+        console.warn("Canvas Vault push skipped:", e);
+    }
+}
+
+async function pullCanvasVaultFromCloud() {
+    try {
+        const res = await fetch(`${VAULT_URL}?t=${Date.now()}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.canvasVault && typeof data.canvasVault === 'object') {
+            canvasVault = { ...data.canvasVault, ...canvasVault };
+            localStorage.setItem('am_canvas_vault_v1', JSON.stringify(canvasVault));
+            console.log(`✅ Synced ${Object.keys(canvasVault).length} canvas videos from Cloudflare!`);
+        }
+    } catch (e) {
+        console.warn("Canvas Vault pull failed:", e);
+    }
+}
+
+// App load hote hi Cloudflare se Canvas links uthao
+window.addEventListener('load', () => {
+    pullCanvasVaultFromCloud();
+});
+
+// 5. Offline Cache API Engine (Zero Data & Instant Loop)
+async function getCachedCanvasBlobUrl(mp4Url) {
+    const optimizedUrl = normalizeCanvasUrl(mp4Url);
+    if (!('caches' in window)) return optimizedUrl;
+
+    try {
+        const cache = await caches.open('canvas-video-cache-v1');
+        const cached = await cache.match(optimizedUrl);
+        if (cached) {
+            const blob = await cached.blob();
+            return URL.createObjectURL(blob); // Instant offline playback (0 KB data)
+        }
+        const res = await fetch(optimizedUrl);
+        if (res.ok) {
+            await cache.put(optimizedUrl, res.clone());
+            const blob = await res.blob();
+            return URL.createObjectURL(blob);
+        }
+    } catch (e) {
+        console.warn('Canvas cache fallback:', e);
+    }
+    return optimizedUrl;
+}
+
+// 6. Main Canvas Player Updater (Cached MP4 + YT Fallback)
+async function updateYtCanvas(song) {
     const frame = document.getElementById('canvas-yt-frame');
+    const video = document.getElementById('canvas-mp4-video');
     const scrim = document.getElementById('canvas-bg-scrim');
     const pScreen = document.getElementById('player-screen');
-    if (!frame || !scrim || !pScreen) return;
+    if (!scrim || !pScreen) return;
 
-    const ytId = song && song.ytCanvasId ? extractYtCanvasId(song.ytCanvasId) : '';
+    const vaultKey = getCanvasVaultKey(song);
+    const rawCanvas = ((song && song.ytCanvasId) || (vaultKey && canvasVault[vaultKey]) || '').trim();
+    const cleanedCanvas = normalizeCanvasUrl(rawCanvas);
+    const isMp4 = /^https?:\/\//i.test(cleanedCanvas) && (
+        cleanedCanvas.toLowerCase().includes('.mp4') ||
+        cleanedCanvas.toLowerCase().includes('.mov') ||
+        cleanedCanvas.toLowerCase().includes('.webm') ||
+        cleanedCanvas.toLowerCase().includes('res.cloudinary.com')
+    );
 
-    if (ytId) {
+    // A. CLOUDINARY / DIRECT MP4 (Cached & Seamless Loop)
+    if (isMp4 && video) {
+        if (frame) {
+            frame.src = '';
+            frame.dataset.currentId = '';
+            frame.classList.remove('active');
+        }
+        if (video.dataset.currentUrl !== cleanedCanvas) {
+            video.dataset.currentUrl = cleanedCanvas;
+            const playUrl = await getCachedCanvasBlobUrl(cleanedCanvas);
+            if (video.dataset.currentUrl === cleanedCanvas) {
+                video.src = playUrl;
+                video.play().catch(() => {});
+            }
+        }
+        video.classList.add('active');
+        scrim.classList.add('active');
+        pScreen.classList.add('has-canvas');
+        return;
+    }
+
+    // B. YOUTUBE SHORT FALLBACK
+    if (video) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        video.dataset.currentUrl = '';
+        video.classList.remove('active');
+    }
+
+    const ytId = cleanedCanvas ? extractYtCanvasId(cleanedCanvas) : '';
+    if (ytId && frame) {
         const origin = (location.origin && location.origin !== 'null')
             ? `&origin=${encodeURIComponent(location.origin)}`
             : '';
@@ -6222,45 +6370,72 @@ function updateYtCanvas(song) {
         scrim.classList.add('active');
         pScreen.classList.add('has-canvas');
     } else {
-        frame.src = '';
-        frame.dataset.currentId = '';
-        frame.classList.remove('active');
+        if (frame) {
+            frame.src = '';
+            frame.dataset.currentId = '';
+            frame.classList.remove('active');
+        }
         scrim.classList.remove('active');
         pScreen.classList.remove('has-canvas');
     }
 }
 
+// 7. Set / Remove Video Canvas (Saves Locally + Cloudflare KV)
 function setSongYtCanvas() {
     const menu = document.getElementById('song-options-menu');
     if (menu) menu.style.display = 'none';
 
-    const targetIdx = (typeof selectedMenuIndex !== 'undefined' && selectedMenuIndex !== null)
-        ? selectedMenuIndex
-        : currentIndex;
+    const targetIdx = currentIndex;
     const song = playlist[targetIdx];
-    if (!song) return;
-
-    const raw = prompt(`Paste YouTube Short link for "${song.name}" (leave empty to remove):`, song.ytCanvasId || '');
-    if (raw === null) return;
-
-    const id = extractYtCanvasId(raw.trim());
-    if (raw.trim() && !id) {
-        showTempMessage('Invalid YouTube Short link!');
+    if (!song) {
+        alert('Koi gaana selected nahi hai!');
         return;
     }
 
-    song.ytCanvasId = id || '';
+    const vaultKey = getCanvasVaultKey(song);
+    const existing = song.ytCanvasId || (vaultKey && canvasVault[vaultKey]) || '';
+
+    const raw = prompt(
+        `Paste Cloudinary .mp4 / Embed link or YouTube Short link for "${song.name}" (empty to remove):`,
+        existing
+    );
+    if (raw === null) return;
+
+    const cleaned = normalizeCanvasUrl(raw);
+    const isMp4 = /^https?:\/\//i.test(cleaned) && (
+        cleaned.toLowerCase().includes('.mp4') ||
+        cleaned.toLowerCase().includes('.mov') ||
+        cleaned.toLowerCase().includes('.webm') ||
+        cleaned.toLowerCase().includes('res.cloudinary.com')
+    );
+    const ytId = extractYtCanvasId(cleaned);
+
+    if (cleaned && !isMp4 && !ytId) {
+        alert('Link accept nahi hua! Copy kiya hua link:\n' + cleaned);
+        return;
+    }
+
+    const finalVal = isMp4 ? cleaned : (ytId || '');
+    song.ytCanvasId = finalVal;
+
+    // Vault update + Cloudflare KV sync
+    if (vaultKey) {
+        if (finalVal) canvasVault[vaultKey] = finalVal;
+        else delete canvasVault[vaultKey];
+        pushCanvasVaultToCloud();
+    }
+
     if (typeof savePlaylistToDisk === 'function') savePlaylistToDisk();
-    if (targetIdx === currentIndex) updateYtCanvas(song);
-    showTempMessage(id ? ' Video Canvas Saved!' : ' Video Canvas Removed');
+
+    updateYtCanvas(song);
+    showTempMessage(finalVal ? ' Video Canvas Saved & Synced!' : ' Video Canvas Removed');
 }
+
+// 8. Player Top-Right 3-Dots Menu Toggle
 function toggleMenu(e) {
     if (e) e.stopPropagation();
     const menu = document.getElementById('song-options-menu');
-    if (!menu) {
-        alert('song-options-menu nahi mila!');
-        return;
-    }
+    if (!menu) return;
 
     const isOpen = menu.style.display === 'block';
     if (isOpen) {
@@ -6273,4 +6448,7 @@ function toggleMenu(e) {
         menu.style.zIndex = '999999';
     }
 }
+
+
+
 
