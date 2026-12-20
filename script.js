@@ -6617,6 +6617,87 @@ if (navigator.vibrate) navigator.vibrate(15);
     showTempMessage('Added to library');
 }
 
+/* =================  ARTIST PROFILE OVERLAY (ZERO AUDIO INTERRUPT) ================= */
+function openArtistProfile(rawArtistName) {
+    // Clean artist name (if "Guru Randhawa, Kiran Bajwa", pick the main artist "Guru Randhawa")
+    const primaryArtist = (rawArtistName || '')
+        .split(/,|&|feat\.|ft\./i)[0]
+        .trim();
+
+    if (!primaryArtist || /cloud\s*source|unknown|local\s*storage|google\s*drive/i.test(primaryArtist)) {
+        if (typeof showTempMessage === 'function') showTempMessage('Artist profile not available');
+        return;
+    }
+
+    // Close existing overlay if open
+    closeArtistProfile();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'artist-profile-overlay';
+    overlay.style.cssText = `
+        position: fixed;
+        inset: 0;
+        z-index: 2147483000;
+        background: #000;
+        transform: translateY(100%);
+        transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+    `;
+
+    const iframe = document.createElement('iframe');
+    iframe.src = `./artist.html?artist=${encodeURIComponent(primaryArtist)}&embedded=1`;
+    iframe.style.cssText = 'width: 100%; height: 100%; border: none; background: #000;';
+    overlay.appendChild(iframe);
+
+    document.body.appendChild(overlay);
+    requestAnimationFrame(() => {
+        overlay.style.transform = 'translateY(0)';
+    });
+}
+
+function closeArtistProfile() {
+    const overlay = document.getElementById('artist-profile-overlay');
+    if (!overlay) return;
+    overlay.style.transform = 'translateY(100%)';
+    setTimeout(() => overlay.remove(), 340);
+}
+
+// Listen for messages from artist.html (Back button & Play Song clicks!)
+window.addEventListener('message', (e) => {
+    if (!e.data || typeof e.data !== 'object') return;
+
+    if (e.data.type === 'CLOSE_ARTIST_PROFILE') {
+        closeArtistProfile();
+    }
+
+    if (e.data.type === 'PLAY_ARTIST_SONG' && e.data.song) {
+        const s = e.data.song;
+        const songObj = {
+            name: s.name,
+            artist: s.artist,
+            url: s.url,
+            img: s.img || defaultImg,
+            isHybrid: true,
+            hybridSource: 'JioSaavn 320k',
+            saavnId: s.id
+        };
+
+        // Play using your existing main app engine (does NOT auto-add to library!)
+        if (typeof playSelectedCloudSong === 'function') {
+            playSelectedCloudSong(songObj);
+            closeArtistProfile(); // Slide down to show your main full-screen player!
+        }
+    }
+});
+
+const pArtistEl = document.getElementById('player-artist');
+if (pArtistEl) {
+    pArtistEl.style.cursor = 'pointer';
+    pArtistEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const name = pArtistEl.innerText.trim();
+        if (name) openArtistProfile(name);
+    });
+}
 
 
 
