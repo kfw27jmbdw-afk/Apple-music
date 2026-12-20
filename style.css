@@ -2063,4 +2063,63 @@ nav, .bottom-nav, .nav-wrapper, .bottom-bar, footer {
 #canvas-mp4-video.active {
     opacity: 1;
 }
+/* ================= SPOTIFY-STYLE PLUS -> GREEN TICK ANIMATION ================= */
+#like-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255, 255, 255, 0.9);
+    transition: color 0.22s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    -webkit-tap-highlight-color: transparent;
+}
+
+/* Ungli rakhte hi halka dabna (Tactile press) */
+#like-btn:active {
+    transform: scale(0.8);
+}
+
+#like-btn.in-library {
+    color: #1DB954 !important; /* Official Spotify Green */
+}
+
+/* Main elastic spin + bounce */
+@keyframes spotifyTickBounce {
+    0%   { transform: scale(0.75) rotate(-45deg); }
+    38%  { transform: scale(1.32) rotate(12deg); }
+    64%  { transform: scale(0.92) rotate(-5deg); }
+    82%  { transform: scale(1.06) rotate(2deg); }
+    100% { transform: scale(1) rotate(0deg); }
+}
+
+/* Expanding green shockwave ring */
+@keyframes spotifyRipple {
+    0% {
+        transform: scale(0.6);
+        opacity: 0.85;
+    }
+    100% {
+        transform: scale(2.15);
+        opacity: 0;
+    }
+}
+
+#like-btn.tick-pop {
+    animation: spotifyTickBounce 0.52s cubic-bezier(0.22, 1.4, 0.36, 1) forwards;
+}
+
+#like-btn.tick-pop::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 2px solid #1DB954;
+    pointer-events: none;
+    animation: spotifyRipple 0.52s ease-out forwards;
+}
+
+/* Untick (remove) par subtle grey shrink */
+#like-btn.tick-pop:not(.in-library)::after {
+    border-color: rgba(255, 255, 255, 0.5);
+}
 
