@@ -6617,35 +6617,142 @@ if (navigator.vibrate) navigator.vibrate(15);
     showTempMessage('Added to library');
 }
 
-/* =================  ARTIST PROFILE OVERLAY (ZERO AUDIO INTERRUPT) ================= */
-function openArtistProfile(rawArtistName) {
-    // Clean artist name (if "Guru Randhawa, Kiran Bajwa", pick the main artist "Guru Randhawa")
-    const primaryArtist = (rawArtistName || '')
-        .split(/,|&|feat\.|ft\./i)[0]
-        .trim();
+/* =================  ALL-IN-ONE ARTIST PROFILE & PICKER ================= */
+function closeArtistProfile() {
+    const overlay = document.getElementById('artist-profile-overlay');
+    if (!overlay) return;
+    overlay.style.transform = 'translateY(100%)';
+    setTimeout(() => overlay.remove(), 340);
+}
 
-    if (!primaryArtist || /cloud\s*source|unknown|local\s*storage|google\s*drive/i.test(primaryArtist)) {
-        if (typeof showTempMessage === 'function') showTempMessage('Artist profile not available');
-        return;
-    }
+function parseArtistList(rawArtistName) {
+    if (!rawArtistName) return [];
+    const seen = new Set();
+    return rawArtistName
+        .split(/,|&|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b/i)
+        .map(name => name.trim())
+        .filter(name => {
+            if (!name || name.length < 2) return false;
+            if (/cloud\s*source|unknown|local\s*storage|google\s*drive|ready to play/i.test(name)) return false;
+            const low = name.toLowerCase();
+            if (seen.has(low)) return false;
+            seen.add(low);
+            return true;
+        });
+}
 
-    // Close existing overlay if open
+function showArtistPickerPopup(artists) {
+    const old = document.getElementById('artist-picker-overlay');
+    if (old) old.remove();
+
+    // Invisible click-outside catcher (NO blur, NO dark background!)
+    const overlay = document.createElement('div');
+    overlay.id = 'artist-picker-overlay';
+    overlay.style.cssText = `
+        position: fixed;
+        inset: 0;
+        z-index: 2147482999;
+        background: transparent;
+    `;
+
+    // Find artist text position so the popup floats right next to it
+    const anchor = document.getElementById('player-artist');
+    const rect = anchor ? anchor.getBoundingClientRect() : null;
+
+    const card = document.createElement('div');
+    card.style.cssText = `
+        position: fixed;
+        min-width: 195px;
+        max-width: 240px;
+        left: ${rect ? Math.max(14, Math.min(rect.left, window.innerWidth - 220)) : (window.innerWidth / 2 - 110)}px;
+        ${rect && rect.top > 240
+            ? `bottom: ${window.innerHeight - rect.top + 10}px; transform-origin: left bottom;`
+            : `top: ${rect ? rect.bottom + 10 : window.innerHeight / 2 - 80}px; transform-origin: left top;`
+        }
+        background: rgba(255, 255, 255, 0.01);
+        backdrop-filter: blur(08px) saturate(210%);
+        -webkit-backdrop-filter: blur(28px) saturate(210%);
+        border: 0.5px solid rgba(255, 255, 255, 0.35);
+        border-radius: 24px;
+        box-shadow:
+            0 18px 42px rgba(0, 0, 0, 0.45),
+            inset 0 1px 0 rgba(255, 255, 255, 0.42),
+            inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+        opacity: 0;
+        transform: scale(0.86);
+        transition: opacity 0.18s ease, transform 0.24s cubic-bezier(0.22, 1.3, 0.36, 1);
+    `;
+
+    const header = document.createElement('div');
+    header.style.cssText = `
+        padding: 9px 14px 7px;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        color: rgba(255, 255, 255, 0.65);
+        border-bottom: 0.5px solid rgba(255, 255, 255, 0.16);
+    `;
+    header.textContent = 'Select Artist';
+    card.appendChild(header);
+
+    artists.forEach((artistName, idx) => {
+        const row = document.createElement('div');
+        row.style.cssText = `
+            padding: 11px 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            color: #fff;
+            font-size: 14.5px;
+            font-weight: 600;
+            cursor: pointer;
+            text-shadow: 0 1px 2px rgba(0,0,0,0.35);
+            border-bottom: ${idx < artists.length - 1 ? '0.5px solid rgba(255,255,255,0.14)' : 'none'};
+            transition: background 0.15s ease;
+        `;
+        row.innerHTML = `
+            <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${artistName}</span>
+            <i class="fas fa-chevron-right" style="font-size:11px;color:rgba(255,255,255,0.65);margin-left:12px;"></i>
+        `;
+        row.onmouseenter = () => row.style.background = 'rgba(255,255,255,0.12)';
+        row.onmouseleave = () => row.style.background = 'transparent';
+        row.onclick = (e) => {
+            e.stopPropagation();
+            overlay.remove();
+            launchArtistOverlay(artistName);
+        };
+        card.appendChild(row);
+    });
+
+    // Bahar kahin bhi tap karne par band ho jayega
+    overlay.onclick = () => overlay.remove();
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+
+    requestAnimationFrame(() => {
+        card.style.opacity = '1';
+        card.style.transform = 'scale(1)';
+    });
+}
+
+
+function launchArtistOverlay(artistName) {
     closeArtistProfile();
+    console.log("Opening artist profile:", artistName);
 
     const overlay = document.createElement('div');
     overlay.id = 'artist-profile-overlay';
     overlay.style.cssText = `
-        position: fixed;
-        inset: 0;
-        z-index: 2147483000;
-        background: #000;
-        transform: translateY(100%);
+        position: fixed; inset: 0; z-index: 2147483000;
+        background: #000; transform: translateY(100%);
         transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
     `;
 
     const iframe = document.createElement('iframe');
-    iframe.src = `./artist.html?artist=${encodeURIComponent(primaryArtist)}&embedded=1`;
-    iframe.style.cssText = 'width: 100%; height: 100%; border: none; background: #000;';
+    iframe.src = `./artist.html?artist=${encodeURIComponent(artistName)}&embedded=1`;
+    iframe.style.cssText = 'width:100%;height:100%;border:none;background:#000;';
     overlay.appendChild(iframe);
 
     document.body.appendChild(overlay);
@@ -6654,50 +6761,54 @@ function openArtistProfile(rawArtistName) {
     });
 }
 
-function closeArtistProfile() {
-    const overlay = document.getElementById('artist-profile-overlay');
-    if (!overlay) return;
-    overlay.style.transform = 'translateY(100%)';
-    setTimeout(() => overlay.remove(), 340);
+function openArtistProfile(rawArtistName) {
+    const artists = parseArtistList(rawArtistName);
+    console.log("Artist tapped:", rawArtistName, "-> parsed:", artists);
+
+    if (artists.length === 0) {
+        if (typeof showTempMessage === 'function') showTempMessage('Artist profile not available');
+        return;
+    }
+    if (artists.length === 1) {
+        launchArtistOverlay(artists[0]);
+        return;
+    }
+    showArtistPickerPopup(artists);
 }
 
-// Listen for messages from artist.html (Back button & Play Song clicks!)
+// Event delegation: Hamesha kaam karega chahe DOM refresh ho ya song change ho
+document.addEventListener('click', (e) => {
+    const artistEl = e.target.closest('#player-artist');
+    if (!artistEl) return;
+    e.stopPropagation();
+    const name = artistEl.innerText.trim();
+    if (name) openArtistProfile(name);
+});
+
+// Listen for Back & Play messages from artist.html
 window.addEventListener('message', (e) => {
     if (!e.data || typeof e.data !== 'object') return;
-
     if (e.data.type === 'CLOSE_ARTIST_PROFILE') {
         closeArtistProfile();
     }
-
     if (e.data.type === 'PLAY_ARTIST_SONG' && e.data.song) {
         const s = e.data.song;
         const songObj = {
             name: s.name,
             artist: s.artist,
             url: s.url,
-            img: s.img || defaultImg,
+            img: s.img || (typeof defaultImg !== 'undefined' ? defaultImg : ''),
             isHybrid: true,
             hybridSource: 'JioSaavn 320k',
             saavnId: s.id
         };
-
-        // Play using your existing main app engine (does NOT auto-add to library!)
         if (typeof playSelectedCloudSong === 'function') {
             playSelectedCloudSong(songObj);
-            closeArtistProfile(); // Slide down to show your main full-screen player!
+            closeArtistProfile();
         }
     }
 });
 
-const pArtistEl = document.getElementById('player-artist');
-if (pArtistEl) {
-    pArtistEl.style.cursor = 'pointer';
-    pArtistEl.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const name = pArtistEl.innerText.trim();
-        if (name) openArtistProfile(name);
-    });
-}
 
 
 
