@@ -995,9 +995,25 @@ function refreshArtistData() {
   initArtist();
 }
 
+function goBackFromArtist() {
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'CLOSE_ARTIST_PROFILE' }, '*');
+  } else {
+    history.back();
+  }
+}
+
 function playTrack(index) {
   const s = songs[index];
   if (!s || !s.url) return;
+
+  // Main app ke andar khula ho toh playback main player ko hand over karo
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'PLAY_ARTIST_SONG', song: s }, '*');
+    return;
+  }
+
+  // Standalone fallback (agar artist.html alag se khula ho)
   activeIdx = index;
   renderAll();
 
@@ -1013,6 +1029,7 @@ function playTrack(index) {
     .catch(() => { document.getElementById("mini-play-icon").className = "fas fa-play"; });
   audio.onended = () => nextSong();
 }
+
 
 function togglePlay() {
   if (!audio.src) return;
