@@ -886,7 +886,7 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
 }
 
 async function playNextFromYouTubeBrain() {
-    const currentSong = playlist[currentIndex];
+    const currentSong = getCurrentlyPlayingSong();
     if (ytUpNextQueue.length === 0 && currentSong) {
         window.__smartQueueLocked = false;
         await fetchYouTubeBrainSuggestions(currentSong, false);
@@ -906,21 +906,24 @@ async function playNextFromYouTubeBrain() {
             || (await searchAudiusTracks(nextItem.query, 2))[0];
 
         if (picked) {
-            let existingIdx = playlist.findIndex(p => p && p.url === picked.url);
-            if (existingIdx === -1) {
-                playlist.push(picked);
-                existingIdx = playlist.length - 1;
-                savePlaylistToDisk();
-                renderPlaylist();
-            }
-            currentIndex = existingIdx;
+            const existingIdx = playlist.findIndex(p => p && p.url === picked.url);
             window.__playingFromSmartQueue = true;
-            loadSong(currentIndex);
+
+            if (existingIdx !== -1) {
+                window.__tempPlayingSong = null;
+                currentIndex = existingIdx;
+                loadSong(currentIndex);
+            } else {
+                // Library mein add mat karo — temporarily bajao!
+                window.__tempPlayingSong = picked;
+                playTemporaryOutsideSong(picked);
+            }
             return true;
         }
     }
     return false;
 }
+
 
 
 
@@ -1520,7 +1523,10 @@ SongMindEngine.ensureTag(s);
 
     if (typeof updateYtCanvas === 'function') updateYtCanvas(s);
 
-    updatePlayingUI(); 
+    updatePlayingUI();
+     window.__tempPlayingSong = null;
+    if (typeof updatePlayerPlusButton === 'function') updatePlayerPlusButton(s);
+
     updateMediaSession(s);
 
     const mini = document.getElementById('mini-player');
@@ -1684,7 +1690,8 @@ async function renderPlaylist() {
         div.style.contentVisibility = "auto";
         div.style.containIntrinsicSize = "68px";
 
-        const isCurrent = (index === currentIndex);
+        const isCurrent = (!window.__tempPlayingSong && index === currentIndex);
+
         const isPaused = isCurrent && audio && audio.paused;
         const isSelected = selectedSongIndices.has(index);
 
@@ -2315,7 +2322,10 @@ function updatePlayingUI() {
     document.querySelectorAll('.song-item h4').forEach(h4 => h4.style.color = 'white');
     document.querySelectorAll('.playing-animation').forEach(a => a.remove());
 
+    if (window.__tempPlayingSong) return; // <-- Yeh line add karni hai
+
     if (typeof currentIndex !== 'number' || currentIndex < 0) return;
+
 
     const allItems = document.querySelectorAll('.song-item');
     allItems.forEach((item) => {
@@ -2734,17 +2744,19 @@ function renderSearchRow(title, artist, img, data, type, target) {
     div.className = 'song-item'; 
     div.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; width: 100%; box-sizing: border-box;";
     
+
     let action, badge;
     if (type === 'cloudinary') {
         action = `playSelectedCloudSong(${JSON.stringify(data).replace(/"/g, '&quot;')})`;
-        badge = '☁️ Cloud';
+        badge = data.isCloudinary ? '☁️ Cloud' : (data.hybridSource || 'Online');
     } else if (type === 'drive') {
         action = `fetchMusicMeta('${data}', '${title.replace(/'/g, "\\'")}')`;
         badge = '📁 Drive';
-  } else {
-      badge = '💿 Library';
-      action = `addSongToSearchHistory(playlist[${data}]); loadSong(${data}); maximizePlayer();`;
-  }
+    } else {
+        badge = '💿 Library';
+        action = `addSongToSearchHistory(playlist[${data}]); loadSong(${data}); maximizePlayer();`;
+    }
+
 
 
     div.innerHTML = `
@@ -2800,27 +2812,68 @@ function renderSearchRow(title, artist, img, data, type, target) {
 }
 
 
-// 3. CLOUD PLAYBACK EXECUTION
+// 3. CLOUD PLAYBACK EXECUTION (No auto-add to Library!)
+window.__tempPlayingSong = null;
 
 function playSelectedCloudSong(song) {
     if (typeof addSongToSearchHistory === 'function') addSongToSearchHistory(song);
-    let existingIndex = playlist.findIndex(p => p.url === song.url);
+    const existingIndex = playlist.findIndex(p => p && p.url === song.url);
 
-    
-    if (existingIndex === -1) {
-        playlist.push(song);
-        currentIndex = playlist.length - 1;
-    } else {
+    if (existingIndex !== -1) {
+        window.__tempPlayingSong = null;
         currentIndex = existingIndex;
+        loadSong(currentIndex);
+    } else {
+        // Play temporarily WITHOUT adding to playlist/library
+        window.__tempPlayingSong = song;
+        playTemporaryOutsideSong(song);
     }
 
-    savePlaylistToDisk();
-    renderPlaylist();
-    loadSong(currentIndex);
     maximizePlayer();
     
     const tray = document.getElementById('global-search-results');
     if (tray) tray.style.display = 'none';
+}
+
+function playTemporaryOutsideSong(s) {
+    if (!s || !audio) return;
+
+    audio.pause();
+    audio.src = '';
+    if (typeof updatePlayIcons === 'function') updatePlayIcons(false);
+
+    document.getElementById('player-title').innerText = s.name;
+    document.getElementById('player-artist').innerText = s.artist;
+    document.getElementById('mini-title').innerText = s.name;
+    document.getElementById('mini-artist').innerText = s.artist;
+    if (typeof applyPlayerMarquee === 'function') setTimeout(applyPlayerMarquee, 120);
+
+    const finalImg = s.img || defaultImg;
+    if (mainImg) mainImg.src = finalImg;
+    const miniImg = document.getElementById('mini-img');
+    if (miniImg) miniImg.src = finalImg;
+
+    if (typeof updatePlayerAdaptiveColor === 'function') updatePlayerAdaptiveColor(finalImg);
+    if (typeof fetchSyncedLyrics === 'function') fetchSyncedLyrics(s.artist, s.name);
+    if (typeof updateYtCanvas === 'function') updateYtCanvas(s);
+    if (typeof updateMediaSession === 'function') updateMediaSession(s);
+
+    const mini = document.getElementById('mini-player');
+    if (mini) {
+        mini.classList.remove('hidden');
+        mini.style.display = 'flex';
+        mini.style.opacity = '1';
+    }
+
+    // Set the + button state (white '+' since it's NOT in library yet)
+    if (typeof updatePlayerPlusButton === 'function') updatePlayerPlusButton(s);
+
+    audio.src = s.url;
+    audio.load();
+    audio.play()
+        .then(() => { if (typeof updatePlayIcons === 'function') updatePlayIcons(true); })
+        .catch(() => { if (typeof updatePlayIcons === 'function') updatePlayIcons(false); });
+    audio.onended = () => nextSong();
 }
 
 // 4. KEYBOARD DISMISS ON ENTER
@@ -2865,6 +2918,7 @@ document.getElementById('app-search-input').addEventListener('keypress', functio
         finishSearch(); // Bar Vanish & Keyboard Hide
     }
 });
+
 
 
 
@@ -3037,23 +3091,36 @@ function showTempMessage(msg) {
     if (!div) {
         div = document.createElement('div');
         div.id = 'temp-msg';
-        div.style.position = 'fixed';
-        div.style.top = '10px';
-        div.style.left = '50%';
-        div.style.transform = 'translateX(-50%)';
-        div.style.background = 'rgba(0,0,0,0.8)';
-        div.style.color = 'white';
-        div.style.padding = '10px 20px';
-        div.style.borderRadius = '10px';
-        div.style.zIndex = '9999';
-        div.style.transition = 'opacity 0.3s ease';
-        div.style.opacity = '0';
         document.body.appendChild(div);
     }
+    div.style.cssText = `
+        position: fixed;
+        top: calc(env(safe-area-inset-top, 16px) + 54px);
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(28, 28, 30, 0.92);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        color: #ffffff;
+        padding: 11px 22px;
+        border-radius: 999px;
+        font-size: 14px;
+        font-weight: 600;
+        z-index: 2147483647;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+        pointer-events: none;
+        opacity: 1;
+        transition: opacity 0.3s ease;
+    `;
     div.innerText = msg;
-    div.style.opacity = '1';
-    setTimeout(() => { div.style.opacity = '0'; }, 2500);
+
+    clearTimeout(window.__tempMsgTimer);
+    window.__tempMsgTimer = setTimeout(() => {
+        div.style.opacity = '0';
+    }, 2200);
 }
+
 /* ================= DOWNLOADED SONGS RENDER FIXED ================= */
 /*/* ================= FEATURE: DOWNLOADED SONGS SCANNER ================= */
 function renderDownloadedSongs() {
@@ -4844,25 +4911,29 @@ async function playQueueDrawerItem(type, index) {
             || (await searchJioSaavnTracks(item.query, 3))[0]
             || (await searchAudiusTracks(item.query, 2))[0];
         if (picked) {
-            let existingIdx = playlist.findIndex(p => p && p.url === picked.url);
-            if (existingIdx === -1) {
-                playlist.push(picked);
-                existingIdx = playlist.length - 1;
-                savePlaylistToDisk();
-                renderPlaylist();
-            }
-                        currentIndex = existingIdx;
+            const existingIdx = playlist.findIndex(p => p && p.url === picked.url);
             window.__playingFromSmartQueue = true;
-            loadSong(currentIndex);
+
+            if (existingIdx !== -1) {
+                window.__tempPlayingSong = null;
+                currentIndex = existingIdx;
+                loadSong(currentIndex);
+            } else {
+                // Library mein add mat karo — temporarily bajao!
+                window.__tempPlayingSong = picked;
+                playTemporaryOutsideSong(picked);
+            }
             renderAppleQueueDrawer();
         }
-        } else if (type === 'lib') {
+    } else if (type === 'lib') {
+        window.__tempPlayingSong = null;
         currentIndex = index;
         window.__playingFromSmartQueue = true;
         loadSong(currentIndex);
         renderAppleQueueDrawer();
     }
 }
+
 
 function renderAppleQueueDrawer() {
     const drawer = document.getElementById('am-queue-drawer');
@@ -6448,6 +6519,104 @@ function toggleMenu(e) {
         menu.style.zIndex = '999999';
     }
 }
+
+/* =================  SMART LIBRARY + BUTTON SYSTEM ================= */
+function getCurrentlyPlayingSong() {
+    return window.__tempPlayingSong || playlist[currentIndex] || null;
+}
+
+function isSongInLibrary(song) {
+    if (!song) return false;
+    const key = getSongKey(song);
+    const inPlaylist = playlist.some(p => p && (
+        (p.url && song.url && p.url === song.url) ||
+        (p.driveId && song.driveId && p.driveId === song.driveId) ||
+        (p.name && song.name && p.name.toLowerCase() === song.name.toLowerCase() &&
+         (p.artist || '').toLowerCase() === (song.artist || '').toLowerCase())
+    ));
+    const inUserLib = Array.isArray(userLibrary.songs) && userLibrary.songs.includes(key);
+    return inPlaylist || inUserLib;
+}
+
+function updatePlayerPlusButton(song = null, animate = false) {
+    const btn = document.getElementById('like-btn');
+    if (!btn) return;
+
+    const target = song || getCurrentlyPlayingSong();
+    const saved = isSongInLibrary(target);
+
+    if (saved) {
+        btn.classList.remove('fa-plus-circle');
+        btn.classList.add('fa-check-circle', 'in-library');
+    } else {
+        btn.classList.remove('fa-check-circle', 'in-library');
+        btn.classList.add('fa-plus-circle');
+    }
+
+    if (animate) {
+        btn.classList.remove('tick-pop');
+        void btn.offsetWidth; // Force reflow so animation replays cleanly
+        btn.classList.add('tick-pop');
+    }
+}
+
+function toggleCurrentSongInLibrary() {
+    const song = getCurrentlyPlayingSong();
+    if (!song) return;
+
+    const key = getSongKey(song);
+    const alreadyInLib = isSongInLibrary(song);
+
+    if (alreadyInLib) {
+        const idxInPlaylist = playlist.findIndex(p => p && (
+            (p.url && song.url && p.url === song.url) ||
+            (p.driveId && song.driveId && p.driveId === song.driveId) ||
+            (p.name && song.name && p.name.toLowerCase() === song.name.toLowerCase() &&
+             (p.artist || '').toLowerCase() === (song.artist || '').toLowerCase())
+        ));
+
+        if (idxInPlaylist !== -1) {
+            const removed = playlist.splice(idxInPlaylist, 1)[0];
+            window.__tempPlayingSong = removed || song;
+            if (currentIndex >= playlist.length) {
+                currentIndex = Math.max(0, playlist.length - 1);
+            }
+        }
+
+        if (Array.isArray(userLibrary.songs)) {
+            userLibrary.songs = userLibrary.songs.filter(k => k !== key && k !== idxInPlaylist);
+        }
+
+        savePlaylistToDisk();
+        saveLibraryToDisk();
+        renderPlaylist();
+        if (typeof renderHomeScreen === 'function') renderHomeScreen();
+
+        updatePlayerPlusButton(song, true);
+        showTempMessage('Removed from library');
+        return;
+    }
+
+    playlist.unshift(song);
+    if (!Array.isArray(userLibrary.songs)) userLibrary.songs = [];
+    if (key && !userLibrary.songs.includes(key)) {
+        userLibrary.songs.unshift(key);
+    }
+
+    window.__tempPlayingSong = null;
+    currentIndex = 0;
+
+    savePlaylistToDisk();
+    saveLibraryToDisk();
+    renderPlaylist();
+    if (typeof renderHomeScreen === 'function') renderHomeScreen();
+
+if (navigator.vibrate) navigator.vibrate(15);
+
+    updatePlayerPlusButton(song, true);
+    showTempMessage('Added to library');
+}
+
 
 
 
