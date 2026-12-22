@@ -499,6 +499,7 @@ function parseSaavnSongItem(item) {
         url: rawUrl.replace(/^http:\/\//i, 'https://'),
         img: rawImg.replace(/^http:\/\//i, 'https://').replace('150x150', '500x500'),
         playCount: Number(item.playCount || item.play_count || 0),
+        year: item.year || '',
         isHybrid: true,
         hybridSource: 'JioSaavn 320k',
         saavnId: item.id
@@ -566,100 +567,151 @@ function deduplicateSaavnWords(str) {
         .join(' ');
 }
 
-function buildSaavnQueryFromYt(rawTitle, channelTitle = '') {
-    let full = decodeEntitiesSafe(rawTitle || '')
-        .replace(/[^\w\s\|\-\/\&\(\)\[\]\{\}\#\.\']/g, ' ')
-        .replace(/#\S+/g, '')
-        .replace(/[\(\[\{].*?[\)\]\}]/g, '')
-        .replace(/\b(official|video|audio|full|song|songs|lyrical|4k|hd|8k|visualizer|teaser|trailer|promo|status|viral|new|latest|punjabi|haryanvi|hindi|slow|reverb|slowed|productions|records|music|entertainment|vevo|t-series|sony|zee|speed|yrf|white|hill)\b/gi, '')
-        .replace(/[\|\-\/\&]+/g, ' ')
-        .replace(/\b(ft|feat|featuring)\b\.?/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+const CURRENT_YEAR = new Date().getFullYear();
 
-    const cleanChannel = decodeEntitiesSafe(channelTitle || '')
-        .replace(/\s*-\s*Topic$/i, '')
-        .replace(/\b(official|music|records|productions|production|entertainment|vevo|t-series|sony|zee|speed|yrf|white|hill)\b/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+function buildSaavnQueryFromYt(rawTitle = "", channelTitle = "") {
+    let clean = decodeEntitiesSafe(rawTitle).split(/\s*[|\•\—]\s*/)[0];
+    clean = clean.replace(/[\(\[\{][^)\]\}]*(official|video|audio|lyrical|lyrics|full|song|hd|4k|8k|mv|status|remix|cover|lofi|slowed|reverb|bass|boosted|teaser|promo|visualizer|live|unplugged|original)[^)\]\}]*[\)\]\}]/gi, " ");
+    clean = clean.replace(/\b(official|video|audio|lyrical|lyrics|full|song|songs|new|latest|punjabi|hindi|haryanvi|hd|4k|8k|mv|status|whatsapp|reel|shorts|feat|ft\.?|prod\.?|by|music|records|label|t-series|zee|sony|tips|yrf|saregama|speed|white hill|desire|original)\b/gi, " ");
+    clean = clean.replace(/[^\w\s&'-]/g, " ").replace(/\s+/g, " ").trim();
 
-    if (cleanChannel && !full.toLowerCase().includes(cleanChannel.toLowerCase()) && full.split(' ').length <= 3) {
-        full = `${full} ${cleanChannel}`;
+    if (clean.split(" ").length < 2 && channelTitle) {
+        const ch = decodeEntitiesSafe(channelTitle).replace(/\b(official|music|records|vevo|topic|channel|entertainment)\b/gi, "").trim();
+        if (ch) clean = `${clean} ${ch}`.trim();
     }
-
-    return deduplicateSaavnWords(full).trim();
+    return deduplicateSaavnWords(clean.slice(0, 60).trim());
 }
 
-function extractYtConsensusQuery(queries) {
-    const stop = new Set(['mere', 'naal', 'tera', 'mera', 'the', 'and', 'song', 'ki', 'ka', 'ke', 'di', 'da', 'de', 'se', 'ni', 'nu']);
+function extractYtConsensusQuery(queries = []) {
+    if (queries.length < 2) return queries[0] || "";
     const freq = new Map();
-
-    queries.forEach(q => {
-        const uniqueInLine = new Set(
-            q.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(w => w.length >= 2 && !stop.has(w))
-        );
-        uniqueInLine.forEach(w => freq.set(w, (freq.get(w) || 0) + 1));
+    queries.slice(0, 6).forEach(q => {
+        const words = new Set(q.toLowerCase().split(/\s+/).filter(w => w.length > 2));
+        words.forEach(w => freq.set(w, (freq.get(w) || 0) + 1));
     });
-
-    const topWords = Array.from(freq.entries())
+    return Array.from(freq.entries())
         .filter(([, count]) => count >= 2)
         .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([word]) => word);
-
-    return topWords.length >= 2 ? topWords.join(' ') : '';
+        .slice(0, 4)
+        .map(([w]) => w)
+        .join(" ")
+        .trim();
 }
 
-async function searchByLyricsOrYouTube(query, limit = 5) {
+async function searchByLyricsOrYouTube(query, limit = 6) {
     if (!query || query.trim().length < 3) return [];
+    const words = query.trim().split(/\s+/).length;
+    const trackMap = new Map();
 
+    // 1. LRCLIB exact lyric search
+    if (words >= 3) {
+        try {
+            const lrcRes = await fetchJsonWithTimeout(
+                `https://lrclib.net/api/search?q=${encodeURIComponent(query)}`,
+                4500
+            );
+            if (Array.isArray(lrcRes) && lrcRes.length > 0) {
+                const top = lrcRes.slice(0, 4);
+                await Promise.all(
+                    top.map(async (item, idx) => {
+                        const cleanQ = `${item.trackName || ""} ${item.artistName || ""}`.trim();
+                        if (!cleanQ) return;
+                        const list = await searchJioSaavnTracks(cleanQ, 2).catch(() => []);
+                        list.forEach((tr, rIdx) => {
+                            const yearNum = Number(tr.year) || CURRENT_YEAR;
+                            const yearBonus = Math.max(0, Math.min(30, (CURRENT_YEAR - yearNum) * 3));
+                            const score = 200 + Math.log10((tr.playCount || 0) + 1) * 18 + yearBonus - idx * 15 - rIdx * 8;
+                            const ex = trackMap.get(tr.url);
+                            if (!ex || score > ex.score) {
+                                trackMap.set(tr.url, { ...tr, score, hybridSource: "Exact Lyric" });
+                            }
+                        });
+                    })
+                );
+                if (trackMap.size > 0) {
+                    return Array.from(trackMap.values()).sort((a, b) => b.score - a.score);
+                }
+            }
+        } catch (e) {}
+    }
+
+    // 2. Dual YouTube Consensus ("lyrics" + "original") + Oldest Upload Priority
     try {
-        const ytData = await fetchJsonWithTimeout(
-            `https://music-brain.v9kt5p79d4.workers.dev/yt-search?q=${encodeURIComponent(query + ' song')}`,
-            5000
-        );
+        const [ytLyricsData, ytOrigData] = await Promise.all([
+            fetchJsonWithTimeout(`https://music-brain.v9kt5p79d4.workers.dev/yt-search?q=${encodeURIComponent(query + " lyrics")}`, 5000).catch(() => ({ items: [] })),
+            fetchJsonWithTimeout(`https://music-brain.v9kt5p79d4.workers.dev/yt-search?q=${encodeURIComponent(query + " original")}`, 5000).catch(() => ({ items: [] }))
+        ]);
 
-        const items = ytData?.items || [];
-        if (items.length === 0) return [];
-       
-        const saavnQueries = [];
-        const seenQ = new Set();
-        items.forEach(it => {
+        const rawItems = [
+            ...(ytLyricsData?.items || []),
+            ...(ytOrigData?.items || [])
+        ];
+        if (!rawItems.length) return [];
+
+        const seenYt = new Set();
+        const parsedYt = [];
+        rawItems.forEach(it => {
+            const id = it.id?.videoId || it.snippet?.title || "";
+            if (!id || seenYt.has(id)) return;
+            seenYt.add(id);
+
+            const rawDate = it.snippet?.publishedAt;
+            const ts = rawDate ? new Date(rawDate).getTime() : Infinity;
+            const ytYear = rawDate ? new Date(rawDate).getFullYear() : "";
             const sq = buildSaavnQueryFromYt(it.snippet?.title, it.snippet?.channelTitle);
-            if (sq && !seenQ.has(sq.toLowerCase())) {
-                seenQ.add(sq.toLowerCase());
-                saavnQueries.push(sq);
+            if (sq) {
+                parsedYt.push({ sq, ts: Number.isNaN(ts) ? Infinity : ts, ytYear });
             }
         });
 
-        const consensusQ = extractYtConsensusQuery(saavnQueries);
+        parsedYt.sort((a, b) => a.ts - b.ts);
+
+        const saavnEntries = [];
+        const seenQ = new Set();
+        parsedYt.forEach(entry => {
+            const k = entry.sq.toLowerCase();
+            if (!seenQ.has(k)) {
+                seenQ.add(k);
+                saavnEntries.push(entry);
+            }
+        });
+
+        const consensusQ = extractYtConsensusQuery(saavnEntries.map(e => e.sq));
         if (consensusQ && !seenQ.has(consensusQ.toLowerCase())) {
-            saavnQueries.unshift(consensusQ);
+            saavnEntries.unshift({
+                sq: consensusQ,
+                ts: saavnEntries[0]?.ts || Infinity,
+                ytYear: saavnEntries[0]?.ytYear || ""
+            });
         }
 
-        const trackMap = new Map();
         await Promise.all(
-            saavnQueries.slice(0, limit).map(async (sq, qIdx) => {
-                const list = await searchJioSaavnTracks(sq, 3).catch(() => []);
+            saavnEntries.slice(0, limit).map(async (entry, qIdx) => {
+                const list = await searchJioSaavnTracks(entry.sq, 3).catch(() => []);
                 list.forEach((tr, rIdx) => {
-                    const plays = Number(tr.playCount || tr.play_count || 0);
-                    const popScore = Math.log10(plays + 1) * 18;
-                    const orderScore = Math.max(0, (5 - qIdx) * 15) + Math.max(0, (3 - rIdx) * 8);
-                    const total = popScore + orderScore;
+                    const ageBonus = entry.ts !== Infinity ? Math.max(0, (6 - qIdx) * 9) : 0;
+                    const popScore = Math.log10((tr.playCount || 0) + 1) * 16;
+                    const rankScore = Math.max(0, (6 - qIdx) * 10) + Math.max(0, (3 - rIdx) * 7);
+                    const total = popScore + rankScore + ageBonus;
 
-                    const existing = trackMap.get(tr.url);
-                    if (!existing || total > existing.score) {
-                        trackMap.set(tr.url, { ...tr, score: total, hybridSource: 'YT Lyrics' });
+                    const ex = trackMap.get(tr.url);
+                    if (!ex || total > ex.score) {
+                        trackMap.set(tr.url, {
+                            ...tr,
+                            ytYear: entry.ytYear || "",
+                            score: total,
+                            hybridSource: "YT Lyrics"
+                        });
                     }
                 });
             })
         );
-
         return Array.from(trackMap.values()).sort((a, b) => b.score - a.score);
     } catch (e) {
         return [];
     }
 }
+
 
 
 function cleanYtTitleForSaavn(rawTitle, channel = '') {
@@ -732,15 +784,13 @@ function getCleanSearchSeedForSong(song) {
 }
 
 async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
-    if (!song || ytUpNextLoading) return;
+    if (!song) return;
 
-    // Agar fresh list chahiye aur queue already locked hai toh mat chhedo
-    if (!appendMode && ytUpNextQueue.length > 0 && window.__smartQueueLocked) {
-        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
-        return;
-    }
-
+    // Agar purana fetch chal raha tha aur naya fresh gaana aaya hai, toh usse overwrite karne ke liye request ID use karo
+    const reqId = (window.__ytQueueReqId = (window.__ytQueueReqId || 0) + 1);
     ytUpNextLoading = true;
+    lastYtSeedTitle = song.name || '';
+
     if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
 
     const currNorm = normalizeTrackTitleForHistory(song.name);
@@ -857,6 +907,10 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
         newlyAdded.push(parsed);
         if (newlyAdded.length >= 10) break;
     }
+
+    // Agar beech mein user ne koi aur gaana chala diya ho toh purana response ignore karo
+    if (reqId !== window.__ytQueueReqId) return;
+
 
     if (appendMode) {
         ytUpNextQueue = [...ytUpNextQueue, ...newlyAdded];
@@ -1537,6 +1591,31 @@ SongMindEngine.ensureTag(s);
         mini.style.opacity = '1';
     }
 
+    //  Instant Smart Queue Refresh (Drive, Local, Library & Cloudinary sabke liye)
+    if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart') {
+        const playedNorm = normalizeTrackTitleForHistory(s.name);
+        if (playedNorm) ytSmartPlayedHistory.add(playedNorm);
+
+        if (window.__playingFromSmartQueue) {
+            window.__playingFromSmartQueue = false;
+            window.__smartQueueLocked = true;
+
+            if (ytUpNextQueue.length <= 5) {
+                const lastInQueue = ytUpNextQueue[ytUpNextQueue.length - 1];
+                const seedTrack = lastInQueue
+                    ? { name: lastInQueue.title, artist: lastInQueue.artist || s.artist, saavnId: lastInQueue.resolvedTrack?.saavnId }
+                    : s;
+                fetchYouTubeBrainSuggestions(seedTrack, true);
+            }
+        } else {
+            window.__smartQueueLocked = false;
+            ytUpNextQueue = [];
+            saveLockedSmartQueue();
+            fetchYouTubeBrainSuggestions(s, false);
+        }
+        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+    }
+
     // 2.  AUDIO LOADING LOGIC (Hybrid Switch)
     try {
         // --- GOOGLE DRIVE LOGIC (Handover to Nature Engine) ---
@@ -1598,34 +1677,6 @@ SongMindEngine.ensureTag(s);
         setTimeout(() => {
             if (typeof preBufferNextTrack === 'function') preBufferNextTrack();
         }, 2000);
-
-        // Agar YT Brain mode active hai toh background mein YouTube se Up Next fetch karo
-                                        if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart') {
-            const playedNorm = normalizeTrackTitleForHistory(s.name);
-            if (playedNorm) ytSmartPlayedHistory.add(playedNorm);
-
-            if (window.__playingFromSmartQueue) {
-                // Queue se hi agla gaana chala hai -> Purani queue bilkul mat todna!
-                window.__playingFromSmartQueue = false;
-                window.__smartQueueLocked = true;
-
-                // Jab queue mein sirf 5 ya kam gaane bache hon, toh last song ke hisab se 10 aur add karo
-                if (ytUpNextQueue.length <= 5) {
-                    const lastInQueue = ytUpNextQueue[ytUpNextQueue.length - 1];
-                    const seedTrack = lastInQueue
-                        ? { name: lastInQueue.title, artist: lastInQueue.artist || s.artist, saavnId: lastInQueue.resolvedTrack?.saavnId }
-                        : s;
-                    fetchYouTubeBrainSuggestions(seedTrack, true);
-                }
-            } else {
-                // User ne bahar (Search / Library / Playlist) se bilkul naya gaana click kiya hai!
-                window.__smartQueueLocked = false;
-                ytUpNextQueue = [];
-                saveLockedSmartQueue();
-                fetchYouTubeBrainSuggestions(s, false);
-            }
-        }
-        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
 
         // Next song sequence
         audio.onended = () => nextSong();
@@ -2706,14 +2757,40 @@ window.handleHybridSearch = async function() {
 
         if (mySeq !== hybridSearchSeq) return;
 
-        const combinedOnline = isPhraseQuery
-            ? [...ytLyricsList, ...saavnList, ...audiusList]
-            : [...saavnList, ...audiusList];
+        const mergedOnline = new Map();
+        ytLyricsList.forEach(tr => mergedOnline.set(tr.url, tr));
+        saavnList.forEach((tr, idx) => {
+            if (!mergedOnline.has(tr.url)) {
+                const yearNum = Number(tr.year) || CURRENT_YEAR;
+                const yearBonus = Math.max(0, Math.min(40, (CURRENT_YEAR - yearNum) * 5));
+                const score = (isPhraseQuery ? 45 : 120) + Math.log10((tr.playCount || 0) + 1) * 14 + yearBonus - idx * 5;
+                mergedOnline.set(tr.url, { ...tr, score });
+            }
+        });
+        audiusList.forEach((tr, idx) => {
+            if (!mergedOnline.has(tr.url)) {
+                mergedOnline.set(tr.url, { ...tr, score: 20 - idx });
+            }
+        });
 
+        const seenOnlineTitles = new Set();
+        const combinedOnline = Array.from(mergedOnline.values())
+            .sort((a, b) => (b.score || 0) - (a.score || 0))
+            .filter(t => {
+                const cleanKey = (t.name || '')
+                    .toLowerCase()
+                    .replace(/[\(\[].*?[\)\]]/g, '')
+                    .replace(/\b(remix|reprise|lofi|slowed|reverb|unplugged|acoustic|version)\b/g, '')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                if (seenOnlineTitles.has(cleanKey)) return false;
+                seenOnlineTitles.add(cleanKey);
+                return true;
+            });
 
         let onlineCount = 0;
-
         onlineContainer.innerHTML = '';
+
 
         combinedOnline.forEach(song => {
             const key = `${song.name.toLowerCase()}__${(song.artist || '').toLowerCase()}`;
@@ -2866,7 +2943,7 @@ function playTemporaryOutsideSong(s) {
         mini.style.opacity = '1';
     }
 
-    // Set the + button state (white '+' since it's NOT in library yet)
+        // Set the + button state (white '+' since it's NOT in library yet)
     if (typeof updatePlayerPlusButton === 'function') updatePlayerPlusButton(s);
 
     audio.src = s.url;
@@ -2874,8 +2951,31 @@ function playTemporaryOutsideSong(s) {
     audio.play()
         .then(() => { if (typeof updatePlayIcons === 'function') updatePlayIcons(true); })
         .catch(() => { if (typeof updatePlayIcons === 'function') updatePlayIcons(false); });
+
+    //  Turant naye gaane ke liye Smart Queue refresh start karo!
+    if (typeof playerQueueMode !== 'undefined' && playerQueueMode === 'smart') {
+        if (window.__playingFromSmartQueue) {
+            window.__playingFromSmartQueue = false;
+            window.__smartQueueLocked = true;
+            if (ytUpNextQueue.length <= 5) {
+                const lastInQueue = ytUpNextQueue[ytUpNextQueue.length - 1];
+                const seedTrack = lastInQueue
+                    ? { name: lastInQueue.title, artist: lastInQueue.artist || s.artist, saavnId: lastInQueue.resolvedTrack?.saavnId }
+                    : s;
+                fetchYouTubeBrainSuggestions(seedTrack, true);
+            }
+        } else {
+            window.__smartQueueLocked = false;
+            ytUpNextQueue = [];
+            saveLockedSmartQueue();
+            fetchYouTubeBrainSuggestions(s, false);
+        }
+        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+    }
+
     audio.onended = () => nextSong();
 }
+
 
 // 4. KEYBOARD DISMISS ON ENTER
 function finishSearch() {
@@ -4940,7 +5040,8 @@ function renderAppleQueueDrawer() {
     const drawer = document.getElementById('am-queue-drawer');
     if (!drawer || drawer.dataset.open !== 'true') return;
 
-    const curr = playlist[currentIndex] || { name: 'Not Playing', artist: '', img: defaultImg };
+    const curr = window.__tempPlayingSong || playlist[currentIndex] || { name: 'Not Playing', artist: '', img: defaultImg };
+
     const isSmart = playerQueueMode === 'smart';
     const isPlaylist = playerQueueMode === 'playlist';
 
