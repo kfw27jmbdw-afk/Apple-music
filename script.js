@@ -876,9 +876,22 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
         }
 
         if (rawList.length === 0) {
-            const fallbackQuery = resolvedArtist ? `${resolvedArtist} hit songs` : `${cleanTitle} hits`;
-            const saavnFallback = await searchJioSaavnTracks(fallbackQuery, 15);
-            rawList = saavnFallback.map(t => ({
+            // Song title se keyword search MAT karo — sirf Artist ke popular gaane lao
+            const safeArtist = (resolvedArtist || '').split(',')[0].trim();
+            const fallbackQuery = safeArtist ? `${safeArtist} best songs` : 'trending bollywood romantic songs';
+            const saavnFallback = await searchJioSaavnTracks(fallbackQuery, 18);
+
+            // Current song ke keyword/remix/8D duplicates filter karo
+            const currentWords = cleanTitle.toLowerCase().split(/\s+/).filter(w => w.length > 2);
+            const filtered = saavnFallback.filter(t => {
+                const low = (t.name || '').toLowerCase();
+                if (/(8d audio|lyrical song|full video|reprise|slowed|reverb|karaoke|status)/i.test(low)) return false;
+                const overlap = currentWords.filter(w => low.includes(w)).length;
+                if (currentWords.length > 0 && overlap >= currentWords.length) return false;
+                return true;
+            });
+
+            rawList = (filtered.length > 0 ? filtered : saavnFallback).map(t => ({
                 title: t.name,
                 channel: t.artist,
                 preResolved: t
@@ -886,11 +899,15 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
         }
     }
 
+
     const blockedNorms = new Set(ytSmartPlayedHistory);
     ytUpNextQueue.forEach(qItem => {
         const n = normalizeTrackTitleForHistory(qItem.title);
         if (n) blockedNorms.add(n);
     });
+
+    // Current song ke words nikaalo (e.g. "casa", "tupka", "anthemo")
+    const seedWords = cleanTitle.toLowerCase().split(/\s+/).filter(w => w.length > 2);
 
     const newlyAdded = [];
     for (const item of rawList) {
@@ -899,6 +916,15 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
             : cleanYtTitleForSaavn(item.title, item.channel);
 
         if (!parsed) continue;
+        const lowTitle = (parsed.title || '').toLowerCase();
+
+        // 1. Garbage / re-upload / lyrics videos block karo
+        if (/(lyrics|lyrical|8d audio|slowed|reverb|status|karaoke|mashup|jukebox|full video)/i.test(lowTitle)) continue;
+
+        // 2. Current song ke duplicate words block karo (e.g. "Casa Tupka Anthem" -> SKIP!)
+        const matchCount = seedWords.filter(w => lowTitle.includes(w)).length;
+        if (seedWords.length > 0 && matchCount >= Math.min(2, seedWords.length)) continue;
+
         const norm = normalizeTrackTitleForHistory(parsed.title);
         if (!norm || blockedNorms.has(norm)) continue;
 
@@ -907,6 +933,7 @@ async function fetchYouTubeBrainSuggestions(song, appendMode = false) {
         newlyAdded.push(parsed);
         if (newlyAdded.length >= 10) break;
     }
+
 
     // Agar beech mein user ne koi aur gaana chala diya ho toh purana response ignore karo
     if (reqId !== window.__ytQueueReqId) return;
@@ -2559,6 +2586,9 @@ async function deletePlaylist(playlistName) {
 /* ================= NAVIGATION & SEARCH ================= */
 function switchTab(tabName) {
     closeSearchStack();
+
+    if (typeof closeHomeSaavnPlaylist === 'function') closeHomeSaavnPlaylist();
+
     document.querySelectorAll('.tab-content').forEach(screen => screen.style.display = 'none');
     document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
 
@@ -3318,29 +3348,105 @@ function renderSongList(entries, container, msg) {
 
 
 
-/* =================  HOME ENGINE INITIALIZATION ================= */
+/* =================  HOME ENGINE (APPLE MUSIC iOS 26 + JIOSAAVN 6H CACHE) ================= */
 
-// 1. History aur Mix ko track karne ke liye variables
+// 1. History aur Cache variables
 let recentPlayed = JSON.parse(localStorage.getItem('recentlyPlayed')) || [];
-let dailyMixIndices = []; // Made For You ko stable rakhne ke liye
+let dailyMixIndices = [];
 
-// Made For You generation (Sirf app khulte hi ya naye session par)
+const HOME_SAAVN_CACHE_KEY = 'am_home_saavn_ios26_v1';
+const HOME_SAAVN_TTL_MS = 6 * 60 * 60 * 1000; // 6 Hours
+
+const HOME_PL_SEARCH_MIRRORS = [
+    'https://saavn.sumit.co/api/search/playlists',
+    'https://jiosavan-api-with-playlist.vercel.app/api/search/playlists',
+    'https://saavn.dev/api/search/playlists'
+];
+const HOME_PL_DETAIL_MIRRORS = [
+    'https://saavn.sumit.co/api/playlists',
+    'https://jiosavan-api-with-playlist.vercel.app/api/playlists',
+    'https://saavn.dev/api/playlists'
+];
+
+let _homeSaavnPlaylists = [];
+let _homeSaavnRows = [];
+
+function getSaavnImgUrl(arr) {
+    const im = Array.isArray(arr) ? arr : [];
+    const best = im.find(i => i.quality === '500x500') || im[im.length - 1];
+    return (best?.url || best?.link || defaultImg).replace(/^http:\/\//i, 'https://').replace('150x150', '500x500');
+}
+
+async function fetchHomeTopPlaylists(query = 'punjabi bollywood hits', limit = 8) {
+    for (const base of HOME_PL_SEARCH_MIRRORS) {
+        try {
+            const json = await fetchJsonWithTimeout(`${base}?query=${encodeURIComponent(query)}&limit=${limit}`, 5500);
+            const list = json?.data?.results || json?.results || [];
+            const parsed = list.map(p => ({
+                id: p.id || '',
+                name: decodeEntitiesSafe(p.name || p.title || 'Playlist'),
+                img: getSaavnImgUrl(p.image),
+                sub: decodeEntitiesSafe(p.subtitle || (p.songCount ? `${p.songCount} Songs` : 'JioSaavn Playlist'))
+            })).filter(p => p.id);
+            if (parsed.length > 0) return parsed;
+        } catch (e) {}
+    }
+    return [];
+}
+
+async function loadHomeSaavnFeed(force = false) {
+    const raw = localStorage.getItem(HOME_SAAVN_CACHE_KEY);
+    if (!force && raw) {
+        try {
+            const c = JSON.parse(raw);
+            if ((Date.now() - (c.ts || 0)) < HOME_SAAVN_TTL_MS && c.data?.playlists?.length) {
+                _homeSaavnPlaylists = c.data.playlists || [];
+                _homeSaavnRows = c.data.songRows || [];
+                return c.data;
+            }
+        } catch (e) {}
+    }
+
+    const [playlists, punjabi, haryanvi, bollywood] = await Promise.all([
+        fetchHomeTopPlaylists('punjabi bollywood hits', 8),
+        searchJioSaavnTracks('latest punjabi hits', 10).catch(() => []),
+        searchJioSaavnTracks('haryanvi hit songs', 10).catch(() => []),
+        searchJioSaavnTracks('trending bollywood songs', 10).catch(() => [])
+    ]);
+
+    const data = {
+        playlists,
+        songRows: [
+            { title: 'Trending Punjabi', items: punjabi },
+            { title: 'Haryanvi Hits', items: haryanvi },
+            { title: 'Bollywood Now', items: bollywood }
+        ]
+    };
+
+    _homeSaavnPlaylists = playlists;
+    _homeSaavnRows = data.songRows;
+    if (playlists.length > 0 || punjabi.length > 0) {
+        localStorage.setItem(HOME_SAAVN_CACHE_KEY, JSON.stringify({ ts: Date.now(), data }));
+    }
+    return data;
+}
+
+// Made For You generation
 function generateDailyMix() {
     dailyMixIndices = [...Array(playlist.length).keys()]
         .sort(() => 0.5 - Math.random())
-        .slice(0, 8); // Top 8 random songs
+        .slice(0, 8);
 }
 
 // Recently Played logic
 function addToRecent(index) {
     recentPlayed = recentPlayed.filter(i => i !== index);
     recentPlayed.unshift(index);
-    if(recentPlayed.length > 15) recentPlayed.pop(); // Limit history to 15
+    if (recentPlayed.length > 15) recentPlayed.pop();
     localStorage.setItem('recentlyPlayed', JSON.stringify(recentPlayed));
-    
-    // Agar user home screen par hai toh turant UI update karo
-    if(document.getElementById('home-screen').style.display !== 'none') {
-        renderHomeScreen(); 
+
+    if (document.getElementById('home-screen')?.style.display !== 'none') {
+        renderHomeScreen();
     }
 }
 
@@ -3352,29 +3458,101 @@ loadSong = function(index) {
 };
 
 // Main Home Rendering Function
-function renderHomeScreen() {
+async function renderHomeScreen() {
     const container = document.getElementById('recent-played-container');
     if (!container) return;
-    container.innerHTML = "";
 
-    let homeHTML = "";
-
-    // --- ROW 1: RECENTLY PLAYED ---
-    if(recentPlayed.length > 0) {
-        homeHTML += createHomeRow("Recently Played", recentPlayed, true);
+    // 1. Pehle local cache se turant render karo
+    const raw = localStorage.getItem(HOME_SAAVN_CACHE_KEY);
+    if (raw && _homeSaavnPlaylists.length === 0) {
+        try {
+            const c = JSON.parse(raw);
+            if (c.data) {
+                _homeSaavnPlaylists = c.data.playlists || [];
+                _homeSaavnRows = c.data.songRows || [];
+            }
+        } catch (e) {}
     }
 
-    // --- ROW 2: MADE FOR YOU (Uses Stable Mix) ---
-    if(dailyMixIndices.length === 0) generateDailyMix();
-    homeHTML += createHomeRow("Made For You", dailyMixIndices, false);
+    drawHomeHTML(container);
 
-    // --- ROW 3+: USER PLAYLISTS (Dynamic Sync) ---
+    // 2. Agar cache missing/expired hai toh background mein fetch karke refresh karo
+    const isExpired = !raw || ((Date.now() - (JSON.parse(raw).ts || 0)) >= HOME_SAAVN_TTL_MS);
+    if (isExpired) {
+        await loadHomeSaavnFeed(false);
+        drawHomeHTML(container);
+    }
+}
+
+function drawHomeHTML(container) {
+    let homeHTML = '';
+
+    // --- ROW 1: TOP PICKS FOR YOU (Tall Portrait JioSaavn Playlists) ---
+    if (_homeSaavnPlaylists.length > 0) {
+        const kickers = ['Made for You', 'Top Playlist', 'Trending Mix', 'Curated Pick', 'Essential Hits', 'Daily Mix'];
+        homeHTML += `
+            <div class="home-section" style="margin-bottom: 30px; padding-left: 16px;">
+                <h2 style="font-size:22px; margin:0 0 12px; font-weight:700; letter-spacing:-0.45px;">Top Picks for You</h2>
+                <div class="scroll-row" style="display:flex; overflow-x:auto; gap:14px; scrollbar-width:none; padding:0 16px 6px 0;">
+                    ${_homeSaavnPlaylists.map((pl, i) => `
+                        <div class="home-card" onclick="openHomeSaavnPlaylist(${i})" style="min-width:236px; max-width:236px; flex-shrink:0; cursor:pointer;">
+                            <div style="font-size:12px; font-weight:500; color:rgba(235,235,245,0.58); margin-bottom:6px;">${kickers[i % kickers.length]}</div>
+                            <div style="position:relative; width:236px; height:302px; border-radius:16px; overflow:hidden; background:#1c1c1e; box-shadow:0 12px 30px rgba(0,0,0,0.55);">
+                                <img src="${pl.img || defaultImg}" loading="lazy" style="width:100%; height:100%; object-fit:cover; display:block;">
+                                <div style="position:absolute; inset:0; background:linear-gradient(180deg, rgba(0,0,0,0.06) 0%, rgba(0,0,0,0.18) 45%, rgba(0,0,0,0.9) 100%);"></div>
+                                <div style="position:absolute; left:14px; right:14px; bottom:14px;">
+                                    <div style="font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.6px; color:rgba(255,255,255,0.82); margin-bottom:3px;">Playlist</div>
+                                    <p style="margin:0; font-size:17px; font-weight:700; color:#fff; line-height:1.2; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;">${pl.name}</p>
+                                    <span style="display:block; font-size:12.5px; color:rgba(255,255,255,0.72); margin-top:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${pl.sub}</span>
+                                </div>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>`;
+    }
+
+    // --- ROW 2: RECENTLY PLAYED ---
+    if (recentPlayed.length > 0) {
+        homeHTML += createHomeRow('Recently Played', recentPlayed, true);
+    }
+
+    // --- ROW 3+: LIVE JIOSAAVN TRENDING ROWS ---
+    window._homeSaavnFlat = [];
+    let flatOffset = 0;
+    _homeSaavnRows.forEach(row => {
+        if (!row.items || row.items.length === 0) return;
+        const start = flatOffset;
+        window._homeSaavnFlat.push(...row.items);
+        flatOffset += row.items.length;
+
+        homeHTML += `
+            <div class="home-section" style="margin-bottom: 30px; padding-left: 16px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; padding-right:16px; margin-bottom:12px;">
+                    <h2 style="font-size:22px; margin:0; font-weight:700; letter-spacing:-0.45px;">${row.title} <span style="color:#8e8e93; font-size:19px;">›</span></h2>
+                </div>
+                <div class="scroll-row" style="display:flex; overflow-x:auto; gap:14px; scrollbar-width:none; padding:0 16px 5px 0;">
+                    ${row.items.map((s, i) => `
+                        <div class="home-card" onclick="playHomeSaavnTrack(${start + i})" style="min-width:146px; max-width:146px; cursor:pointer; flex-shrink:0;">
+                            <img src="${s.img || defaultImg}" loading="lazy" style="width:146px; height:146px; border-radius:12px; object-fit:cover; box-shadow:0 8px 20px rgba(0,0,0,0.48); background:#1c1c1e;">
+                            <p style="margin:8px 0 2px; font-size:13.5px; font-weight:600; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.name}</p>
+                            <span style="display:block; font-size:12px; color:#8e8e93; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.artist}</span>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>`;
+    });
+
+    // --- ROW 4: MADE FOR YOU ---
+    if (dailyMixIndices.length === 0) generateDailyMix();
+    homeHTML += createHomeRow('Made For You', dailyMixIndices, false);
+
+    // --- ROW 5+: USER PLAYLISTS ---
     const currentLib = JSON.parse(localStorage.getItem('userLibrary')) || userLibrary;
     if (currentLib.playlists) {
         Object.keys(currentLib.playlists).forEach(name => {
             const indices = currentLib.playlists[name];
-            // Sirf wahi playlist dikhao jisme gaane hon
-            if(indices && indices.length > 0) {
+            if (indices && indices.length > 0) {
                 homeHTML += createHomeRow(name, indices, false);
             }
         });
@@ -3383,27 +3561,34 @@ function renderHomeScreen() {
     container.innerHTML = homeHTML || `<p style="text-align:center; margin-top:50px; color:#444;">No Music Found</p>`;
 }
 
-// Home Row Generator
+function playHomeSaavnTrack(flatIdx) {
+    const s = window._homeSaavnFlat?.[flatIdx];
+    if (!s) return;
+    if (typeof playSelectedCloudSong === 'function') {
+        playSelectedCloudSong(s);
+    }
+}
+
+// Home Row Generator (Local Songs)
 function createHomeRow(title, indices, showSeeAll) {
     let row = `
-        <div class="home-section" style="margin-bottom: 35px; padding-left: 15px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; padding-right:15px; margin-bottom:12px;">
-                <h2 style="font-size:22px; margin:0; font-weight:700; letter-spacing:-0.5px;">${title}</h2>
+        <div class="home-section" style="margin-bottom: 30px; padding-left: 16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding-right:16px; margin-bottom:12px;">
+                <h2 style="font-size:22px; margin:0; font-weight:700; letter-spacing:-0.45px;">${title}</h2>
                 ${showSeeAll ? `<span onclick="showFullRecentList()" style="color:#ff3b30; font-size:14px; font-weight:500; cursor:pointer;">See All</span>` : ''}
             </div>
-            <div class="scroll-row" style="display:flex; overflow-x:auto; gap:15px; scrollbar-width:none; padding-bottom:5px;">`;
+            <div class="scroll-row" style="display:flex; overflow-x:auto; gap:14px; scrollbar-width:none; padding:0 16px 5px 0;">`;
 
-        indices.forEach(entry => {
+    indices.forEach(entry => {
         const idx = resolveSongIndex(entry);
         const s = idx !== -1 ? playlist[idx] : null;
-        if(s) {
+        if (s) {
             row += `
-                <div class="home-card" onclick="loadSong(${idx});" style="min-width:145px; max-width:145px; cursor:pointer;">
-                    <img src="${s.img || defaultImg}" style="width:145px; height:145px; border-radius:12px; object-fit:cover; box-shadow:0 8px 20px rgba(0,0,0,0.5); background:#1c1c1e;">
-                                      <p style="margin:10px 0 2px; font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.name}</p>
-                    <span style="display:block; font-size:11px; color:#8e8e93; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.artist}</span>
+                <div class="home-card" onclick="loadSong(${idx});" style="min-width:146px; max-width:146px; cursor:pointer; flex-shrink:0;">
+                    <img src="${s.img || defaultImg}" style="width:146px; height:146px; border-radius:12px; object-fit:cover; box-shadow:0 8px 20px rgba(0,0,0,0.48); background:#1c1c1e;">
+                    <p style="margin:8px 0 2px; font-size:13.5px; font-weight:600; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.name}</p>
+                    <span style="display:block; font-size:12px; color:#8e8e93; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.artist}</span>
                 </div>`;
-
         }
     });
 
@@ -3411,6 +3596,144 @@ function createHomeRow(title, indices, showSeeAll) {
     return row;
 }
 
+// Full-Page Adaptive Color Playlist Opener (for Top Picks JioSaavn Playlists)
+async function openHomeSaavnPlaylist(plIdx) {
+    const pl = _homeSaavnPlaylists[plIdx];
+    if (!pl) return;
+
+    const existing = document.getElementById('home-saavn-pl-page');
+    if (existing) existing.remove();
+
+    const page = document.createElement('div');
+    page.id = 'home-saavn-pl-page';
+    page.style.cssText = `
+        position: fixed; inset: 0; z-index: 19400;
+        background: #0d0d10; overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding-bottom: 165px;
+        transform: translateX(100%);
+        transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    `;
+
+    page.innerHTML = `
+        <div id="hsp-bg" style="position:fixed; inset:0; z-index:0; pointer-events:none; background:linear-gradient(180deg, rgba(70,70,80,0.9) 0%, #09090b 88%); transition:background 0.4s ease;"></div>
+        <div style="position:relative; z-index:1; padding-top:max(14px, env(safe-area-inset-top));">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 18px;">
+                <button onclick="closeHomeSaavnPlaylist()" style="width:36px; height:36px; border-radius:50%; border:0.5px solid rgba(255,255,255,0.22); background:rgba(0,0,0,0.34); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); color:#fff; font-size:20px; display:flex; align-items:center; justify-content:center; cursor:pointer;">‹</button>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:center; text-align:center; padding:10px 26px 22px;">
+                <img src="${pl.img || defaultImg}" style="width:235px; height:235px; border-radius:14px; object-fit:cover; box-shadow:0 20px 50px rgba(0,0,0,0.65); margin-bottom:18px;">
+                <h1 style="font-size:24px; font-weight:800; color:#fff; margin:0; letter-spacing:-0.5px;">${pl.name}</h1>
+                <p id="hsp-sub" style="color:rgba(255,255,255,0.72); margin-top:5px; font-size:14px; font-weight:500;">Loading tracks...</p>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; width:100%; margin-top:18px;">
+                    <button id="hsp-play-all" style="height:46px; border-radius:23px; border:none; background:#fff; color:#000; font-size:15px; font-weight:700; cursor:pointer;">▶ Play</button>
+                    <button id="hsp-shuffle" style="height:46px; border-radius:23px; border:0.5px solid rgba(255,255,255,0.2); background:rgba(255,255,255,0.16); color:#fff; font-size:15px; font-weight:600; cursor:pointer;">⇄ Shuffle</button>
+                </div>
+            </div>
+            <div id="hsp-tracks" style="padding:4px 18px 20px;">
+                <p style="text-align:center; padding:30px; color:rgba(255,255,255,0.6);">Fetching playlist songs...</p>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(page);
+    requestAnimationFrame(() => { page.style.transform = 'translateX(0)'; });
+
+    // Adaptive color spread across full background
+    const im = new Image();
+    im.crossOrigin = 'anonymous';
+    im.onload = () => {
+        try {
+            const c = document.createElement('canvas');
+            c.width = 16; c.height = 16;
+            const ctx = c.getContext('2d');
+            ctx.drawImage(im, 0, 0, 16, 16);
+            const d = ctx.getImageData(2, 2, 12, 12).data;
+            let r = 0, g = 0, b = 0, n = 0;
+            for (let i = 0; i < d.length; i += 4) {
+                const lum = d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11;
+                if (lum > 18 && lum < 235) { r += d[i]; g += d[i+1]; b += d[i+2]; n++; }
+            }
+            if (n > 0) {
+                r = Math.round(r/n); g = Math.round(g/n); b = Math.round(b/n);
+                const bg = document.getElementById('hsp-bg');
+                if (bg) bg.style.background = `radial-gradient(circle at 50% 18%, rgba(${r},${g},${b},0.92) 0%, rgba(${r},${g},${b},0.48) 42%, rgba(${Math.round(r*0.25)},${Math.round(g*0.25)},${Math.round(b*0.25)},0.85) 75%, #070709 100%)`;
+            }
+        } catch (e) {}
+    };
+    im.src = pl.img || defaultImg;
+
+    // Fetch playlist songs
+    let tracks = [];
+    for (const base of HOME_PL_DETAIL_MIRRORS) {
+        try {
+            const j = await fetchJsonWithTimeout(`${base}?id=${encodeURIComponent(pl.id)}&limit=35`, 5500);
+            const songs = j?.data?.songs || j?.songs || [];
+            tracks = songs.map(parseSaavnSongItem).filter(s => s.url);
+            if (tracks.length > 0) break;
+        } catch (e) {}
+    }
+
+    window._hspTracks = tracks;
+    const subEl = document.getElementById('hsp-sub');
+    const listEl = document.getElementById('hsp-tracks');
+    if (!subEl || !listEl) return;
+
+    if (tracks.length === 0) {
+        subEl.textContent = 'Could not load tracks';
+        listEl.innerHTML = '';
+        return;
+    }
+
+    window._activeHomePlName = pl.name;
+    window.playHspTrack = function(idx, shuffle = false) {
+        if (!window._hspTracks || !window._hspTracks.length) return;
+        window._activeSaavnQueue = shuffle
+            ? [...window._hspTracks].sort(() => Math.random() - 0.5)
+            : [...window._hspTracks];
+        window._activeSaavnQueueIdx = shuffle ? 0 : idx;
+        window._activeHomePlName = pl.name;
+
+        playerQueueMode = 'playlist';
+        localStorage.setItem('player_queue_mode', 'playlist');
+        if (typeof updatePlayerModeButtonUI === 'function' && typeof findPlayerModeButton === 'function') {
+            updatePlayerModeButtonUI(findPlayerModeButton());
+        }
+
+        playSelectedCloudSong(window._activeSaavnQueue[window._activeSaavnQueueIdx]);
+        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+    };
+
+
+    subEl.textContent = `${tracks.length} Songs • JioSaavn 320k`;
+    listEl.innerHTML = tracks.map((t, i) => `
+        <div onclick="playHspTrack(${i}, false)"
+ style="display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:0.5px solid rgba(255,255,255,0.12); cursor:pointer;">
+            <img src="${t.img || defaultImg}" loading="lazy" style="width:46px; height:46px; border-radius:8px; object-fit:cover; flex-shrink:0;">
+            <div style="flex:1; min-width:0;">
+                <div style="font-size:15px; font-weight:500; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${t.name}</div>
+                <div style="font-size:12.5px; color:rgba(255,255,255,0.65); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${t.artist}</div>
+            </div>
+            <span style="color:rgba(255,255,255,0.55); font-size:14px;">⋯</span>
+        </div>
+    `).join('');
+
+    document.getElementById('hsp-play-all').onclick = () => {
+        playHspTrack(0, false);
+
+    };
+    document.getElementById('hsp-shuffle').onclick = () => {
+        if (!window._hspTracks.length) return;
+        playHspTrack(0, true);
+
+    };
+}
+
+function closeHomeSaavnPlaylist() {
+    const page = document.getElementById('home-saavn-pl-page');
+    if (!page) return;
+    page.style.transform = 'translateX(100%)';
+    setTimeout(() => page.remove(), 320);
+}
 
 // Full History View (See All)
 function showFullRecentList() {
@@ -3423,13 +3746,13 @@ function showFullRecentList() {
             </div>
             <div id="full-recent-list"></div>
         </div>`;
-    
+
     const listArea = document.getElementById('full-recent-list');
     recentPlayed.forEach(idx => {
         const s = playlist[idx];
-        if(s) {
+        if (s) {
             const div = document.createElement('div');
-            div.className = "song-item";
+            div.className = 'song-item';
             div.innerHTML = `
                 <div class="song-info-container" onclick="loadSong(${idx})">
                     <img src="${s.img || defaultImg}" style="width:50px; height:50px; border-radius:6px;">
@@ -3439,6 +3762,7 @@ function showFullRecentList() {
         }
     });
 }
+
 
 
 
@@ -4671,6 +4995,16 @@ window.nextSong = async function() {
     }
 
     if (playerQueueMode === 'playlist') {
+
+        if (Array.isArray(window._activeSaavnQueue) && window._activeSaavnQueue.length > 0 && window.__tempPlayingSong) {
+            const curIdx = window._activeSaavnQueue.findIndex(s => s && s.url === window.__tempPlayingSong.url);
+            const nextPos = ((curIdx !== -1 ? curIdx : (window._activeSaavnQueueIdx || 0)) + 1) % window._activeSaavnQueue.length;
+            window._activeSaavnQueueIdx = nextPos;
+            playSelectedCloudSong(window._activeSaavnQueue[nextPos]);
+            if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+            return;
+        }
+
         const plIndices = getActivePlaylistIndices();
         if (plIndices.length > 0) {
             playlistPlayedTracker.add(currentIndex);
@@ -4804,7 +5138,12 @@ function setPlayerQueueMode(mode) {
     updatePlayerModeButtonUI(btn);
 
     if (mode === 'smart') {
-        if (playlist[currentIndex]) fetchYouTubeBrainSuggestions(playlist[currentIndex]);
+        const activeSong = getCurrentlyPlayingSong();
+        if (activeSong) {
+            ytUpNextQueue = [];
+            saveLockedSmartQueue();
+            fetchYouTubeBrainSuggestions(activeSong, false);
+        }
         if (typeof showTempMessage === 'function') showTempMessage(` Smart Shuffle: AutoPlaying similar music`);
     } else if (mode === 'playlist') {
         resetPlaylistCycle(true);
@@ -4960,10 +5299,12 @@ function openAppleQueueDrawer() {
         pScreen.appendChild(drawer);
     }
 
-        if (playerQueueMode === 'smart' && ytUpNextQueue.length === 0 && !ytUpNextLoading && playlist[currentIndex]) {
+    const activeSongForQueue = getCurrentlyPlayingSong();
+    if (playerQueueMode === 'smart' && ytUpNextQueue.length === 0 && !ytUpNextLoading && activeSongForQueue) {
         window.__smartQueueLocked = false;
-        fetchYouTubeBrainSuggestions(playlist[currentIndex], false);
+        fetchYouTubeBrainSuggestions(activeSongForQueue, false);
     }
+
 
 
     drawer.dataset.open = 'true';
@@ -5065,9 +5406,32 @@ function renderAppleQueueDrawer() {
             `).join('');
         }
 
+    } else if (isPlaylist && Array.isArray(window._activeSaavnQueue) && window._activeSaavnQueue.length > 0 && window.__tempPlayingSong) {
+        const curIdx = window._activeSaavnQueue.findIndex(s => s && s.url === window.__tempPlayingSong.url);
+        const startPos = curIdx !== -1 ? curIdx : (window._activeSaavnQueueIdx || 0);
+        const upcoming = [];
+        for (let step = 1; step < window._activeSaavnQueue.length; step++) {
+            const idx = (startPos + step) % window._activeSaavnQueue.length;
+            upcoming.push({ song: window._activeSaavnQueue[idx], idx });
+        }
+
+        upcomingHTML = upcoming.map(({ song, idx }) => `
+            <div onclick="window._activeSaavnQueueIdx=${idx}; playSelectedCloudSong(window._activeSaavnQueue[${idx}]); renderAppleQueueDrawer();" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 0; border-bottom: 0.5px solid rgba(255,255,255,0.08); cursor: pointer;">
+                <div style="display: flex; align-items: center; gap: 13px; min-width: 0; flex: 1;">
+                    <img src="${song.img || defaultImg}" style="width: 48px; height: 48px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: #222;">
+                    <div style="min-width: 0; flex: 1;">
+                        <div style="font-size: 15px; font-weight: 600; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${song.name}</div>
+                        <div style="font-size: 13px; color: rgba(255,255,255,0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">${song.artist}</div>
+                    </div>
+                </div>
+                <i class="fas fa-bars" style="color: rgba(255,255,255,0.3); font-size: 14px; padding-left: 12px;"></i>
+            </div>
+        `).join('');
+
     } else {
         let nextIndices = [];
         if (isPlaylist) {
+
             const plIndices = getActivePlaylistIndices();
             const pos = plIndices.indexOf(currentIndex);
             if (pos !== -1) {
@@ -5101,7 +5465,9 @@ function renderAppleQueueDrawer() {
 
     const subtitle = isSmart
         ? 'AutoPlaying similar music'
-        : (isPlaylist && activeLockedPlaylist ? `Playing from ${activeLockedPlaylist}` : 'Playing from Library');
+        : (isPlaylist && window._activeSaavnQueue?.length && window.__tempPlayingSong
+            ? `Playing from ${window._activeHomePlName || 'Playlist'}`
+            : (isPlaylist && activeLockedPlaylist ? `Playing from ${activeLockedPlaylist}` : 'Playing from Library'));
 
     drawer.innerHTML = `
         <!-- Top Grabber Bar -->
@@ -6910,8 +7276,6 @@ window.addEventListener('message', (e) => {
         }
     }
 });
-
-
 
 
 
