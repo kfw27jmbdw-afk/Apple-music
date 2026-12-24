@@ -3458,31 +3458,38 @@ loadSong = function(index) {
 };
 
 // Main Home Rendering Function
+
 async function renderHomeScreen() {
     const container = document.getElementById('recent-played-container');
     if (!container) return;
 
-    // 1. Pehle local cache se turant render karo
+    // 1. Pehle local cache se turant render karo (safe parsing ke saath)
     const raw = localStorage.getItem(HOME_SAAVN_CACHE_KEY);
-    if (raw && _homeSaavnPlaylists.length === 0) {
+    let cachedTs = 0;
+
+    if (raw) {
         try {
             const c = JSON.parse(raw);
-            if (c.data) {
+            cachedTs = Number(c.ts || 0);
+            if (_homeSaavnPlaylists.length === 0 && c.data) {
                 _homeSaavnPlaylists = c.data.playlists || [];
                 _homeSaavnRows = c.data.songRows || [];
             }
-        } catch (e) {}
+        } catch (e) {
+            cachedTs = 0;
+        }
     }
 
     drawHomeHTML(container);
 
-    // 2. Agar cache missing/expired hai toh background mein fetch karke refresh karo
-    const isExpired = !raw || ((Date.now() - (JSON.parse(raw).ts || 0)) >= HOME_SAAVN_TTL_MS);
+    // 2. Agar cache missing, corrupt, khali ya 6 ghante se purana hai toh force refresh maaro
+    const isExpired = !cachedTs || (Date.now() - cachedTs) >= HOME_SAAVN_TTL_MS || _homeSaavnPlaylists.length === 0;
     if (isExpired) {
-        await loadHomeSaavnFeed(false);
+        await loadHomeSaavnFeed(true);
         drawHomeHTML(container);
     }
 }
+
 
 function drawHomeHTML(container) {
     let homeHTML = '';
@@ -3672,6 +3679,7 @@ async function openHomeSaavnPlaylist(plIdx) {
             if (tracks.length > 0) break;
         } catch (e) {}
     }
+
 
     window._hspTracks = tracks;
     const subEl = document.getElementById('hsp-sub');
@@ -7276,6 +7284,8 @@ window.addEventListener('message', (e) => {
         }
     }
 });
+
+
 
 
 
