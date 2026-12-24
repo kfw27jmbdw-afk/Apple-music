@@ -1009,7 +1009,13 @@ function playTrack(index) {
 
   // Main app ke andar khula ho toh playback main player ko hand over karo
   if (window.parent && window.parent !== window) {
-    window.parent.postMessage({ type: 'PLAY_ARTIST_SONG', song: s }, '*');
+        window.parent.postMessage({
+      type: 'PLAY_ARTIST_SONG',
+      song: s,
+      artistName: ARTIST_QUERY,
+      queue: songs
+    }, '*');
+
     return;
   }
 
