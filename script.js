@@ -3428,8 +3428,67 @@ async function loadHomeSaavnFeed(force = false) {
     if (playlists.length > 0 || punjabi.length > 0) {
         localStorage.setItem(HOME_SAAVN_CACHE_KEY, JSON.stringify({ ts: Date.now(), data }));
     }
+
+    // Background prefetch: Home render hone ke baad silently saari playlists cache karo
+    if (playlists.length > 0) {
+        setTimeout(() => prefetchHomePlaylistsTracks(playlists), 1500);
+    }
+
     return data;
 }
+
+async function prefetchHomePlaylistsTracks(playlists) {
+    window._hspMemCache = window._hspMemCache || {};
+    for (const pl of playlists) {
+        if (!pl || !pl.id) continue;
+        const plCacheKey = `am_pl_tracks_${pl.id}`;
+
+        // Agar already fresh cache hai toh skip karo
+        try {
+            const existing = JSON.parse(localStorage.getItem(plCacheKey) || 'null');
+            if (existing && Array.isArray(existing.tracks) && existing.tracks.length > 0 && (Date.now() - (existing.ts || 0)) < HOME_SAAVN_TTL_MS) {
+                window._hspMemCache[pl.id] = existing.tracks;
+                continue;
+            }
+        } catch (e) {}
+
+        // Background mein fetch karke RAM + localStorage mein save karo
+        for (const base of HOME_PL_DETAIL_MIRRORS) {
+            try {
+                const j = await fetchJsonWithTimeout(`${base}?id=${encodeURIComponent(pl.id)}&limit=35`, 4500);
+                const songs = j?.data?.songs || j?.songs || [];
+                const tracks = songs.map(parseSaavnSongItem).filter(s => s.url).map(t => ({
+                    name: t.name,
+                    artist: t.artist,
+                    url: t.url,
+                    img: t.img,
+                    saavnId: t.saavnId,
+                    isHybrid: true,
+                    hybridSource: 'JioSaavn 320k'
+                }));
+                if (tracks.length > 0) {
+                    window._hspMemCache[pl.id] = tracks;
+                    try {
+                        localStorage.setItem(plCacheKey, JSON.stringify({ ts: Date.now(), tracks }));
+                    } catch (err) {
+                        Object.keys(localStorage)
+                            .filter(k => k.startsWith('am_pl_tracks_'))
+                            .forEach(k => localStorage.removeItem(k));
+                        try {
+                            localStorage.setItem(plCacheKey, JSON.stringify({ ts: Date.now(), tracks }));
+                        } catch (e2) {}
+                    }
+                    break;
+                }
+            } catch (e) {}
+        }
+
+        // Thoda gap taaki phone CPU/network smooth rahe
+        await new Promise(r => setTimeout(r, 400));
+    }
+    console.log(' All Home playlists prefetched in background!');
+}
+
 
 // Made For You generation
 function generateDailyMix() {
@@ -3669,72 +3728,118 @@ async function openHomeSaavnPlaylist(plIdx) {
     };
     im.src = pl.img || defaultImg;
 
-    // Fetch playlist songs
-    let tracks = [];
-    for (const base of HOME_PL_DETAIL_MIRRORS) {
+    // 0. RAM Cache (0ms instant — jab tak app khula hai)
+    window._hspMemCache = window._hspMemCache || {};
+    const plCacheKey = `am_pl_tracks_${pl.id}`;
+    let tracks = window._hspMemCache[pl.id] || [];
+
+    // 1. Check localStorage if RAM cache is empty
+    if (tracks.length === 0) {
         try {
-            const j = await fetchJsonWithTimeout(`${base}?id=${encodeURIComponent(pl.id)}&limit=35`, 5500);
-            const songs = j?.data?.songs || j?.songs || [];
-            tracks = songs.map(parseSaavnSongItem).filter(s => s.url);
-            if (tracks.length > 0) break;
-        } catch (e) {}
+            const rawSaved = localStorage.getItem(plCacheKey);
+            if (rawSaved) {
+                const saved = JSON.parse(rawSaved);
+                if (Array.isArray(saved.tracks) && saved.tracks.length > 0 && (Date.now() - (saved.ts || 0)) < HOME_SAAVN_TTL_MS) {
+                    tracks = saved.tracks;
+                    window._hspMemCache[pl.id] = tracks;
+                }
+            }
+        } catch (e) {
+            console.warn('Playlist cache read error:', e);
+        }
     }
 
+    console.log('HSP Cache Check:', pl.name, 'tracks found:', tracks.length);
 
-    window._hspTracks = tracks;
-    const subEl = document.getElementById('hsp-sub');
-    const listEl = document.getElementById('hsp-tracks');
-    if (!subEl || !listEl) return;
+    // 2. Helper: Tracks ko screen par dikhao
+    const renderHspTracks = (list) => {
+        window._hspTracks = list;
+        const subEl = document.getElementById('hsp-sub');
+        const listEl = document.getElementById('hsp-tracks');
+        if (!subEl || !listEl) return;
 
-    if (tracks.length === 0) {
-        subEl.textContent = 'Could not load tracks';
-        listEl.innerHTML = '';
+        if (!list.length) {
+            subEl.textContent = 'Could not load tracks';
+            listEl.innerHTML = '';
+            return;
+        }
+
+        window._activeHomePlName = pl.name;
+        window.playHspTrack = function(idx, shuffle = false) {
+            if (!window._hspTracks || !window._hspTracks.length) return;
+            window._activeSaavnQueue = shuffle
+                ? [...window._hspTracks].sort(() => Math.random() - 0.5)
+                : [...window._hspTracks];
+            window._activeSaavnQueueIdx = shuffle ? 0 : idx;
+            window._activeHomePlName = pl.name;
+
+            playerQueueMode = 'playlist';
+            localStorage.setItem('player_queue_mode', 'playlist');
+            if (typeof updatePlayerModeButtonUI === 'function' && typeof findPlayerModeButton === 'function') {
+                updatePlayerModeButtonUI(findPlayerModeButton());
+            }
+
+            playSelectedCloudSong(window._activeSaavnQueue[window._activeSaavnQueueIdx]);
+            if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+        };
+
+        subEl.textContent = `${list.length} Songs • JioSaavn 320k`;
+        listEl.innerHTML = list.map((t, i) => `
+            <div onclick="playHspTrack(${i}, false)" style="display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:0.5px solid rgba(255,255,255,0.12); cursor:pointer;">
+                <img src="${t.img || defaultImg}" loading="lazy" style="width:46px; height:46px; border-radius:8px; object-fit:cover; flex-shrink:0;">
+                <div style="flex:1; min-width:0;">
+                    <div style="font-size:15px; font-weight:500; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${t.name}</div>
+                    <div style="font-size:12.5px; color:rgba(255,255,255,0.65); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${t.artist}</div>
+                </div>
+                <span style="color:rgba(255,255,255,0.55); font-size:14px;">⋯</span>
+            </div>
+        `).join('');
+
+        document.getElementById('hsp-play-all').onclick = () => playHspTrack(0, false);
+        document.getElementById('hsp-shuffle').onclick = () => playHspTrack(0, true);
+    };
+
+    // 3. Agar cache mein tracks mil gaye toh TURANT render karo (zero loading text!)
+    if (tracks.length > 0) {
+        renderHspTracks(tracks);
         return;
     }
 
-    window._activeHomePlName = pl.name;
-    window.playHspTrack = function(idx, shuffle = false) {
-        if (!window._hspTracks || !window._hspTracks.length) return;
-        window._activeSaavnQueue = shuffle
-            ? [...window._hspTracks].sort(() => Math.random() - 0.5)
-            : [...window._hspTracks];
-        window._activeSaavnQueueIdx = shuffle ? 0 : idx;
-        window._activeHomePlName = pl.name;
+    // 4. Warna fetch karke RAM + localStorage dono mein save karo
+    for (const base of HOME_PL_DETAIL_MIRRORS) {
+        try {
+            const j = await fetchJsonWithTimeout(`${base}?id=${encodeURIComponent(pl.id)}&limit=35`, 4500);
+            const songs = j?.data?.songs || j?.songs || [];
+            tracks = songs.map(parseSaavnSongItem).filter(s => s.url).map(t => ({
+                name: t.name,
+                artist: t.artist,
+                url: t.url,
+                img: t.img,
+                saavnId: t.saavnId,
+                isHybrid: true,
+                hybridSource: 'JioSaavn 320k'
+            }));
+            if (tracks.length > 0) {
+                window._hspMemCache[pl.id] = tracks;
+                try {
+                    localStorage.setItem(plCacheKey, JSON.stringify({ ts: Date.now(), tracks }));
+                } catch (err) {
+                    console.warn('localStorage FULL! Clearing old playlist caches...', err);
+                    Object.keys(localStorage)
+                        .filter(k => k.startsWith('am_pl_tracks_'))
+                        .forEach(k => localStorage.removeItem(k));
+                    try {
+                        localStorage.setItem(plCacheKey, JSON.stringify({ ts: Date.now(), tracks }));
+                    } catch (e2) {}
+                }
+                break;
+            }
+        } catch (e) {}
+    }
 
-        playerQueueMode = 'playlist';
-        localStorage.setItem('player_queue_mode', 'playlist');
-        if (typeof updatePlayerModeButtonUI === 'function' && typeof findPlayerModeButton === 'function') {
-            updatePlayerModeButtonUI(findPlayerModeButton());
-        }
-
-        playSelectedCloudSong(window._activeSaavnQueue[window._activeSaavnQueueIdx]);
-        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
-    };
-
-
-    subEl.textContent = `${tracks.length} Songs • JioSaavn 320k`;
-    listEl.innerHTML = tracks.map((t, i) => `
-        <div onclick="playHspTrack(${i}, false)"
- style="display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:0.5px solid rgba(255,255,255,0.12); cursor:pointer;">
-            <img src="${t.img || defaultImg}" loading="lazy" style="width:46px; height:46px; border-radius:8px; object-fit:cover; flex-shrink:0;">
-            <div style="flex:1; min-width:0;">
-                <div style="font-size:15px; font-weight:500; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${t.name}</div>
-                <div style="font-size:12.5px; color:rgba(255,255,255,0.65); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${t.artist}</div>
-            </div>
-            <span style="color:rgba(255,255,255,0.55); font-size:14px;">⋯</span>
-        </div>
-    `).join('');
-
-    document.getElementById('hsp-play-all').onclick = () => {
-        playHspTrack(0, false);
-
-    };
-    document.getElementById('hsp-shuffle').onclick = () => {
-        if (!window._hspTracks.length) return;
-        playHspTrack(0, true);
-
-    };
+    renderHspTracks(tracks);
 }
+
 
 function closeHomeSaavnPlaylist() {
     const page = document.getElementById('home-saavn-pl-page');
@@ -4969,6 +5074,75 @@ document.addEventListener('click', (e) => {
     }
 }, true);
 
+/* ===  MASTER PLAYLIST DETECTOR (Cloudflare + JioSaavn Cache) === */
+function detectSongPlaylistContext(song) {
+    if (!song) return null;
+    const songUrl = (song.url || '').trim();
+    const songName = (song.name || '').toLowerCase().trim();
+    const songKey = typeof getSongKey === 'function' ? getSongKey(song) : '';
+
+    const isSameSong = (cand) => {
+        if (!cand) return false;
+        if (songUrl && cand.url && songUrl === cand.url) return true;
+        if (song.driveId && cand.driveId && song.driveId === cand.driveId) return true;
+        if (song.saavnId && cand.saavnId && song.saavnId === cand.saavnId) return true;
+        const cName = (cand.name || '').toLowerCase().trim();
+        return songName && cName && songName === cName;
+    };
+
+    // 1. Pehle Cloudflare / User Library Playlists check karo
+    if (typeof userLibrary !== 'undefined' && userLibrary.playlists) {
+        for (const plName of Object.keys(userLibrary.playlists)) {
+            const entries = userLibrary.playlists[plName] || [];
+            const indices = entries
+                .map(e => resolveSongIndex(e))
+                .filter(idx => idx !== -1 && playlist[idx]);
+
+            const matchIdx = indices.find(idx => {
+                const pSong = playlist[idx];
+                return isSameSong(pSong) || (songKey && getSongKey(pSong) === songKey);
+            });
+
+            if (matchIdx !== undefined) {
+                return {
+                    type: 'local',
+                    name: plName,
+                    indices,
+                    currentPos: indices.indexOf(matchIdx)
+                };
+            }
+        }
+    }
+
+    // 2. Ab JioSaavn Home Playlists (RAM + localStorage cache) check karo
+    const plList = Array.isArray(_homeSaavnPlaylists) ? _homeSaavnPlaylists : [];
+    for (const pl of plList) {
+        if (!pl || !pl.id) continue;
+        let tracks = (window._hspMemCache && window._hspMemCache[pl.id]) || [];
+
+        if (!tracks.length) {
+            try {
+                const saved = JSON.parse(localStorage.getItem(`am_pl_tracks_${pl.id}`) || 'null');
+                if (saved && Array.isArray(saved.tracks)) tracks = saved.tracks;
+            } catch (e) {}
+        }
+
+        const matchPos = tracks.findIndex(t => isSameSong(t));
+        if (matchPos !== -1) {
+            return {
+                type: 'saavn',
+                id: pl.id,
+                name: pl.name,
+                tracks,
+                currentPos: matchPos
+            };
+        }
+    }
+
+    return null; // Kisi bhi playlist mein nahi mila!
+}
+
+
 function getActivePlaylistIndices() {
     if (typeof userLibrary === 'undefined' || !userLibrary.playlists) return [];
 
@@ -5000,6 +5174,16 @@ window.nextSong = async function() {
     if (playerQueueMode === 'smart' && playlist.length > 0) {
         const played = await playNextFromYouTubeBrain();
         if (played) return;
+    }
+
+    if (playerQueueMode === 'artist' && Array.isArray(window._activeArtistQueue) && window._activeArtistQueue.length > 0) {
+        const curr = getCurrentlyPlayingSong();
+        const curIdx = curr ? window._activeArtistQueue.findIndex(s => s && s.url === curr.url) : -1;
+        const nextPos = ((curIdx !== -1 ? curIdx : (window._activeArtistQueueIdx || 0)) + 1) % window._activeArtistQueue.length;
+        window._activeArtistQueueIdx = nextPos;
+        playSelectedCloudSong(window._activeArtistQueue[nextPos]);
+        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+        return;
     }
 
     if (playerQueueMode === 'playlist') {
@@ -5065,7 +5249,18 @@ window.nextSong = async function() {
 };
 
 window.prevSong = function() {
-    if (playerQueueMode === 'playlist') {
+       if (playerQueueMode === 'artist' && Array.isArray(window._activeArtistQueue) && window._activeArtistQueue.length > 0) {
+        const curr = getCurrentlyPlayingSong();
+        const curIdx = curr ? window._activeArtistQueue.findIndex(s => s && s.url === curr.url) : -1;
+        const pos = curIdx !== -1 ? curIdx : (window._activeArtistQueueIdx || 0);
+        const prevPos = (pos <= 0) ? window._activeArtistQueue.length - 1 : pos - 1;
+        window._activeArtistQueueIdx = prevPos;
+        playSelectedCloudSong(window._activeArtistQueue[prevPos]);
+        if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+        return;
+    }
+
+ if (playerQueueMode === 'playlist') {
         const plIndices = getActivePlaylistIndices();
         if (plIndices.length > 0) {
             if (isPlaylistShuffled && playlistShuffleHistory.length > 1) {
@@ -5153,14 +5348,45 @@ function setPlayerQueueMode(mode) {
             fetchYouTubeBrainSuggestions(activeSong, false);
         }
         if (typeof showTempMessage === 'function') showTempMessage(` Smart Shuffle: AutoPlaying similar music`);
+
     } else if (mode === 'playlist') {
-        resetPlaylistCycle(true);
-        const plIndices = getActivePlaylistIndices();
-        if (plIndices.length > 0 && activeLockedPlaylist) {
-            if (typeof showTempMessage === 'function') showTempMessage(` Playlist: ${activeLockedPlaylist} (${plIndices.length} songs)`);
-        } else {
-            if (typeof showTempMessage === 'function') showTempMessage(` Song not in any playlist`);
+        const activeSong = getCurrentlyPlayingSong();
+        const ctx = detectSongPlaylistContext(activeSong);
+
+        if (!ctx) {
+            // Kisi playlist mein nahi hai — Straight mode par hi rakho
+            playerQueueMode = 'straight';
+            localStorage.setItem('player_queue_mode', 'straight');
+            updatePlayerModeButtonUI(findPlayerModeButton());
+            if (typeof showTempMessage === 'function') showTempMessage(` Not in any playlist`);
+            if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+            return;
         }
+
+        if (ctx.type === 'saavn') {
+            window._activeSaavnQueue = [...ctx.tracks];
+            window._activeSaavnQueueIdx = ctx.currentPos;
+            window._activeHomePlName = ctx.name;
+            if (typeof showTempMessage === 'function') showTempMessage(` Playlist: ${ctx.name} (${ctx.tracks.length} songs)`);
+        } else {
+            window._activeSaavnQueue = null;
+            activeLockedPlaylist = ctx.name;
+            localStorage.setItem('active_locked_playlist', ctx.name);
+            resetPlaylistCycle(true);
+            if (typeof showTempMessage === 'function') showTempMessage(` Playlist: ${ctx.name} (${ctx.indices.length} songs)`);
+        }
+
+    } else if (mode === 'artist') {
+        if (!Array.isArray(window._activeArtistQueue) || window._activeArtistQueue.length === 0) {
+            playerQueueMode = 'straight';
+            localStorage.setItem('player_queue_mode', 'straight');
+            updatePlayerModeButtonUI(findPlayerModeButton());
+            if (typeof showTempMessage === 'function') showTempMessage(` No active artist queue`);
+            if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
+            return;
+        }
+        if (typeof showTempMessage === 'function') showTempMessage(` Artist: ${window._activeArtistName || 'Artist'} (${window._activeArtistQueue.length} songs)`);
+
     } else {
         playlistPlayedTracker.clear();
         if (typeof showTempMessage === 'function') showTempMessage(` Straight Mode`);
@@ -5391,8 +5617,28 @@ function renderAppleQueueDrawer() {
 
     const curr = window.__tempPlayingSong || playlist[currentIndex] || { name: 'Not Playing', artist: '', img: defaultImg };
 
+    const plContext = detectSongPlaylistContext(curr);
+    const hasPlaylist = !!plContext;
+
+    const isInArtistQueue = Array.isArray(window._activeArtistQueue) && window._activeArtistQueue.some(s =>
+        s && ((curr.url && s.url === curr.url) || (curr.name && s.name && s.name.toLowerCase() === curr.name.toLowerCase()))
+    );
+    const hasArtistQueue = isInArtistQueue;
     const isSmart = playerQueueMode === 'smart';
-    const isPlaylist = playerQueueMode === 'playlist';
+    const isPlaylist = playerQueueMode === 'playlist' && hasPlaylist;
+    const isArtist = playerQueueMode === 'artist' && hasArtistQueue;
+
+    // Agar current gaana purane artist ka nahi hai, toh auto Straight mode par shift kar do
+    if (playerQueueMode === 'artist' && !hasArtistQueue) {
+        playerQueueMode = 'straight';
+        localStorage.setItem('player_queue_mode', 'straight');
+        if (typeof updatePlayerModeButtonUI === 'function' && typeof findPlayerModeButton === 'function') {
+            updatePlayerModeButtonUI(findPlayerModeButton());
+        }
+    }
+
+
+
 
     let upcomingHTML = '';
     if (isSmart) {
@@ -5414,13 +5660,37 @@ function renderAppleQueueDrawer() {
             `).join('');
         }
 
-    } else if (isPlaylist && Array.isArray(window._activeSaavnQueue) && window._activeSaavnQueue.length > 0 && window.__tempPlayingSong) {
-        const curIdx = window._activeSaavnQueue.findIndex(s => s && s.url === window.__tempPlayingSong.url);
-        const startPos = curIdx !== -1 ? curIdx : (window._activeSaavnQueueIdx || 0);
+    } else if (isArtist) {
+        const curIdx = window._activeArtistQueue.findIndex(s => s && s.url === curr.url);
+        const startPos = curIdx !== -1 ? curIdx : (window._activeArtistQueueIdx || 0);
         const upcoming = [];
-        for (let step = 1; step < window._activeSaavnQueue.length; step++) {
-            const idx = (startPos + step) % window._activeSaavnQueue.length;
-            upcoming.push({ song: window._activeSaavnQueue[idx], idx });
+        for (let step = 1; step < window._activeArtistQueue.length; step++) {
+            const idx = (startPos + step) % window._activeArtistQueue.length;
+            upcoming.push({ song: window._activeArtistQueue[idx], idx });
+        }
+
+        upcomingHTML = upcoming.map(({ song, idx }) => `
+            <div onclick="window._activeArtistQueueIdx=${idx}; playSelectedCloudSong(window._activeArtistQueue[${idx}]); renderAppleQueueDrawer();" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 0; border-bottom: 0.5px solid rgba(255,255,255,0.08); cursor: pointer;">
+                <div style="display: flex; align-items: center; gap: 13px; min-width: 0; flex: 1;">
+                    <img src="${song.img || defaultImg}" style="width: 48px; height: 48px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: #222;">
+                    <div style="min-width: 0; flex: 1;">
+                        <div style="font-size: 15px; font-weight: 600; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${song.name}</div>
+                        <div style="font-size: 13px; color: rgba(255,255,255,0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">${song.artist}</div>
+                    </div>
+                </div>
+                <i class="fas fa-bars" style="color: rgba(255,255,255,0.3); font-size: 14px; padding-left: 12px;"></i>
+            </div>
+        `).join('');
+
+    } else if (isPlaylist && plContext && plContext.type === 'saavn') {
+        // Auto-sync active JioSaavn queue taaki detected playlist ke saare gaane dikhein
+        window._activeSaavnQueue = [...plContext.tracks];
+        window._activeHomePlName = plContext.name;
+        const startPos = plContext.currentPos !== -1 ? plContext.currentPos : 0;
+        const upcoming = [];
+        for (let step = 1; step < plContext.tracks.length; step++) {
+            const idx = (startPos + step) % plContext.tracks.length;
+            upcoming.push({ song: plContext.tracks[idx], idx });
         }
 
         upcomingHTML = upcoming.map(({ song, idx }) => `
@@ -5435,6 +5705,7 @@ function renderAppleQueueDrawer() {
                 <i class="fas fa-bars" style="color: rgba(255,255,255,0.3); font-size: 14px; padding-left: 12px;"></i>
             </div>
         `).join('');
+
 
     } else {
         let nextIndices = [];
@@ -5473,9 +5744,13 @@ function renderAppleQueueDrawer() {
 
     const subtitle = isSmart
         ? 'AutoPlaying similar music'
-        : (isPlaylist && window._activeSaavnQueue?.length && window.__tempPlayingSong
-            ? `Playing from ${window._activeHomePlName || 'Playlist'}`
-            : (isPlaylist && activeLockedPlaylist ? `Playing from ${activeLockedPlaylist}` : 'Playing from Library'));
+        : isArtist
+            ? `Playing from ${window._activeArtistName || 'Artist'}`
+            : (isPlaylist && plContext
+                ? `Playing from ${plContext.name}`
+                : 'Playing from Library');
+
+
 
     drawer.innerHTML = `
         <!-- Top Grabber Bar -->
@@ -5495,18 +5770,22 @@ function renderAppleQueueDrawer() {
             </button>
         </div>
 
-        <!-- Apple Music Mode Pills Row (Straight / Playlist / Smart Shuffle ∞) -->
-        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 20px;">
-            <button onclick="setPlayerQueueMode('straight')" style="height: 38px; border-radius: 19px; border: none; background: ${playerQueueMode === 'straight' ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${playerQueueMode === 'straight' ? '#111' : '#fff'}; font-size: 13px; font-weight: 700; cursor: pointer;">
+        <!-- Apple Music Mode Pills Row (Straight / Playlist / Smart / Artist) -->
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 20px;">
+            <button onclick="setPlayerQueueMode('straight')" style="height: 36px; border-radius: 18px; border: none; background: ${playerQueueMode === 'straight' ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${playerQueueMode === 'straight' ? '#111' : '#fff'}; font-size: 12px; font-weight: 700; cursor: pointer;">
                 Straight
             </button>
-            <button onclick="setPlayerQueueMode('playlist')" style="height: 38px; border-radius: 19px; border: none; background: ${playerQueueMode === 'playlist' ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${playerQueueMode === 'playlist' ? '#111' : '#fff'}; font-size: 13px; font-weight: 700; cursor: pointer;">
+            <button ${hasPlaylist ? `onclick="setPlayerQueueMode('playlist')"` : 'disabled'} style="height: 36px; border-radius: 18px; border: none; background: ${isPlaylist ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${isPlaylist ? '#111' : '#fff'}; font-size: 12px; font-weight: 700; cursor: ${hasPlaylist ? 'pointer' : 'not-allowed'}; opacity: ${hasPlaylist ? '1' : '0.32'}; pointer-events: ${hasPlaylist ? 'auto' : 'none'};">
                 Playlist
             </button>
-            <button onclick="setPlayerQueueMode('smart')" style="height: 38px; border-radius: 19px; border: none; background: ${isSmart ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${isSmart ? '#111' : '#fff'}; font-size: 15px; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer;">
-                <span>∞</span><span style="font-size: 11px;">Smart</span>
+            <button onclick="setPlayerQueueMode('smart')" style="height: 36px; border-radius: 18px; border: none; background: ${isSmart ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${isSmart ? '#111' : '#fff'}; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 3px; cursor: pointer;">
+                <span>∞</span><span>Smart</span>
+            </button>
+            <button ${hasArtistQueue ? `onclick="setPlayerQueueMode('artist')"` : 'disabled'} style="height: 36px; border-radius: 18px; border: none; background: ${isArtist ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)'}; color: ${isArtist ? '#111' : '#fff'}; font-size: 12px; font-weight: 700; cursor: ${hasArtistQueue ? 'pointer' : 'not-allowed'}; opacity: ${hasArtistQueue ? '1' : '0.32'}; pointer-events: ${hasArtistQueue ? 'auto' : 'none'};">
+                Artist
             </button>
         </div>
+
 
         <!-- Continue Playing Heading -->
         <div style="margin-bottom: 8px;">
@@ -7267,23 +7546,44 @@ window.addEventListener('message', (e) => {
     if (e.data.type === 'CLOSE_ARTIST_PROFILE') {
         closeArtistProfile();
     }
+
     if (e.data.type === 'PLAY_ARTIST_SONG' && e.data.song) {
         const s = e.data.song;
-        const songObj = {
-            name: s.name,
-            artist: s.artist,
-            url: s.url,
-            img: s.img || (typeof defaultImg !== 'undefined' ? defaultImg : ''),
+        const normalizeSong = (item) => ({
+            name: item.name,
+            artist: item.artist,
+            url: item.url,
+            img: item.img || (typeof defaultImg !== 'undefined' ? defaultImg : ''),
             isHybrid: true,
             hybridSource: 'JioSaavn 320k',
-            saavnId: s.id
-        };
+            saavnId: item.id || item.saavnId || ''
+        });
+
+        const songObj = normalizeSong(s);
+
+        // Agar artist.html se poori song list aayi hai toh Artist Queue set karo
+        if (Array.isArray(e.data.queue) && e.data.queue.length > 0) {
+            window._activeArtistQueue = e.data.queue.map(normalizeSong).filter(x => x.url);
+            window._activeArtistName = e.data.artistName || s.artist.split(',')[0].trim();
+            window._activeArtistQueueIdx = window._activeArtistQueue.findIndex(x => x.url === songObj.url);
+            if (window._activeArtistQueueIdx === -1) window._activeArtistQueueIdx = 0;
+
+            playerQueueMode = 'artist';
+            localStorage.setItem('player_queue_mode', 'artist');
+            if (typeof updatePlayerModeButtonUI === 'function' && typeof findPlayerModeButton === 'function') {
+                updatePlayerModeButtonUI(findPlayerModeButton());
+            }
+        }
+
         if (typeof playSelectedCloudSong === 'function') {
             playSelectedCloudSong(songObj);
+            if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
             closeArtistProfile();
         }
     }
 });
+
+
 
 
 
