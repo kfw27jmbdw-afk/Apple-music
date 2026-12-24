@@ -7506,9 +7506,11 @@ function launchArtistOverlay(artistName) {
     `;
 
     const iframe = document.createElement('iframe');
+    iframe.id = 'artist-profile-iframe';
     iframe.src = `./artist.html?artist=${encodeURIComponent(artistName)}&embedded=1`;
     iframe.style.cssText = 'width:100%;height:100%;border:none;background:#000;';
     overlay.appendChild(iframe);
+
 
     document.body.appendChild(overlay);
     requestAnimationFrame(() => {
@@ -7547,6 +7549,23 @@ window.addEventListener('message', (e) => {
         closeArtistProfile();
     }
 
+    if (e.data.type === 'GO_HOME_FROM_ARTIST') {
+        closeArtistProfile();
+        if (typeof switchTab === 'function') switchTab('home');
+        return;
+    }
+    if (e.data.type === 'ARTIST_TOGGLE_PLAY') {
+        if (typeof togglePlay === 'function') togglePlay();
+        else if (typeof audio !== 'undefined') audio.paused ? audio.play() : audio.pause();
+        setTimeout(syncStateToArtistIframe, 80);
+        return;
+    }
+    if (e.data.type === 'ARTIST_NEXT_SONG') {
+        if (typeof window.nextSong === 'function') window.nextSong();
+        setTimeout(syncStateToArtistIframe, 180);
+        return;
+    }
+
     if (e.data.type === 'PLAY_ARTIST_SONG' && e.data.song) {
         const s = e.data.song;
         const normalizeSong = (item) => ({
@@ -7575,13 +7594,29 @@ window.addEventListener('message', (e) => {
             }
         }
 
-        if (typeof playSelectedCloudSong === 'function') {
+                if (typeof playSelectedCloudSong === 'function') {
             playSelectedCloudSong(songObj);
             if (typeof renderAppleQueueDrawer === 'function') renderAppleQueueDrawer();
-            closeArtistProfile();
+            if (typeof syncStateToArtistIframe === 'function') {
+                setTimeout(syncStateToArtistIframe, 120);
+            }
         }
+
     }
 });
+
+function syncStateToArtistIframe() {
+    const iframe = document.getElementById('artist-profile-iframe');
+    if (!iframe || !iframe.contentWindow) return;
+    const curr = typeof getCurrentlyPlayingSong === 'function' ? getCurrentlyPlayingSong() : null;
+    const isPlaying = typeof audio !== 'undefined' ? !audio.paused : false;
+    iframe.contentWindow.postMessage({
+        type: 'SYNC_PLAYER_STATE',
+        song: curr ? { name: curr.name, artist: curr.artist, url: curr.url, img: curr.img } : null,
+        isPlaying
+    }, '*');
+}
+setInterval(syncStateToArtistIframe, 1000);
 
 
 
