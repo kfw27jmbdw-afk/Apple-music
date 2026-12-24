@@ -211,14 +211,56 @@
     cursor: pointer;
   }
   .song-row.active .song-title { color: var(--am-red); }
-  .song-cover {
+
+  .song-cover-wrap {
+    position: relative;
     width: 48px;
     height: 48px;
     border-radius: 7px;
-    object-fit: cover;
-    background: #1c1c1e;
+    overflow: hidden;
     flex-shrink: 0;
+    background: #1c1c1e;
   }
+  .song-cover {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: opacity 0.2s ease, filter 0.2s ease;
+  }
+  .song-row.active .song-cover {
+    opacity: 0.35;
+    filter: brightness(0.7);
+  }
+  .eq-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.28);
+  }
+  .eq-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 16px;
+  }
+  .eq-bars span {
+    width: 3px;
+    background: #ffffff;
+    border-radius: 2px;
+    animation: eqBounce 0.75s ease-in-out infinite;
+  }
+  .eq-bars span:nth-child(1) { height: 40%; animation-delay: 0s; }
+  .eq-bars span:nth-child(2) { height: 100%; animation-delay: 0.2s; }
+  .eq-bars span:nth-child(3) { height: 60%; animation-delay: 0.4s; }
+  .eq-bars.paused span { animation-play-state: paused; height: 28% !important; }
+  @keyframes eqBounce {
+    0%, 100% { height: 25%; }
+    50% { height: 100%; }
+  }
+
   .song-meta { flex: 1; min-width: 0; }
   .song-title {
     font-size: 15px;
@@ -474,9 +516,15 @@
 <body>
 
 <div class="top-bar">
-<button class="glass-btn" onclick="goBackFromArtist()" aria-label="Back">
-    <i class="fas fa-chevron-left"></i>
-  </button>
+  <div style="display:flex; gap:9px;">
+    <button class="glass-btn" onclick="goBackFromArtist()" aria-label="Back">
+      <i class="fas fa-chevron-left"></i>
+    </button>
+    <button class="glass-btn" onclick="goHomeFromArtist()" aria-label="Home">
+      <i class="fas fa-home"></i>
+    </button>
+  </div>
+
   <div class="top-right">
     <button class="glass-btn" onclick="openArtistSearch()" aria-label="Search Artist">
       <i class="fas fa-search"></i>
@@ -594,7 +642,8 @@ const SAAVN_ARTIST_MIRRORS = [
   "https://saavn.dev/api/search/artists"
 ];
 
-const params = new URLSearchParams(window.location.search);
+const params = new URLSearchParams(window.__VIRTUAL_SEARCH || window.location.search);
+
 let ARTIST_QUERY = (params.get("artist") || DEFAULT_ARTIST).trim();
 let ARTIST_HERO_OVERRIDE = "";
 let CACHE_KEY = makeCacheKey(ARTIST_QUERY);
@@ -604,7 +653,10 @@ let seenIds = new Set();
 let currentPage = 1;
 let activeIdx = -1;
 let isLoading = false;
-let isFav = localStorage.getItem("fav_" + CACHE_KEY) === "true";
+
+let isFav = false;
+try { isFav = localStorage.getItem("fav_" + CACHE_KEY) === "true"; } catch (e) {}
+
 
 const audio = document.getElementById("audio");
 
@@ -760,10 +812,18 @@ function loadCache() {
   return false;
 }
 
+let isParentPlaying = false;
 function rowHTML(s, i) {
+  const isAct = i === activeIdx;
+  const eqOverlay = isAct
+    ? `<div class="eq-overlay"><span class="eq-bars ${isParentPlaying ? '' : 'paused'}"><span></span><span></span><span></span></span></div>`
+    : '';
   return `
-    <div class="song-row ${i === activeIdx ? "active" : ""}" onclick="playTrack(${i})">
-      <img class="song-cover" src="${s.img}" loading="lazy" alt="">
+    <div class="song-row ${isAct ? "active" : ""}" onclick="playTrack(${i})">
+      <div class="song-cover-wrap">
+        <img class="song-cover" src="${s.img}" loading="lazy" alt="">
+        ${eqOverlay}
+      </div>
       <div class="song-meta">
         <div class="song-title">${s.name}</div>
         <div class="song-sub">${s.album}${s.year ? " • " + s.year : ""}</div>
@@ -772,6 +832,8 @@ function rowHTML(s, i) {
     </div>
   `;
 }
+
+
 
 function renderAll() {
   document.getElementById("artist-name").textContent = ARTIST_QUERY;
@@ -877,7 +939,10 @@ function switchArtist(name, heroUrl = "") {
   ARTIST_QUERY = cleaned;
   ARTIST_HERO_OVERRIDE = heroUrl || "";
   CACHE_KEY = makeCacheKey(ARTIST_QUERY);
-  isFav = localStorage.getItem("fav_" + CACHE_KEY) === "true";
+
+  isFav = false;
+  try { isFav = localStorage.getItem("fav_" + CACHE_KEY) === "true"; } catch (e) {}
+
 
   songs = [];
   seenIds.clear();
@@ -891,9 +956,10 @@ function switchArtist(name, heroUrl = "") {
     window.history.replaceState({}, "", url.toString());
   } catch (e) {}
 
-  window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: "smooth" });
   initArtist();
 }
+
 
 /* SEARCH OVERLAY LOGIC */
 let searchDebounce = null;
@@ -1037,7 +1103,19 @@ function playTrack(index) {
 }
 
 
+function goHomeFromArtist() {
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'GO_HOME_FROM_ARTIST' }, '*');
+  } else {
+    window.location.href = 'index.html';
+  }
+}
+
 function togglePlay() {
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'ARTIST_TOGGLE_PLAY' }, '*');
+    return;
+  }
   if (!audio.src) return;
   if (audio.paused) {
     audio.play();
@@ -1049,9 +1127,14 @@ function togglePlay() {
 }
 
 function nextSong() {
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'ARTIST_NEXT_SONG' }, '*');
+    return;
+  }
   if (!songs.length) return;
   playTrack((activeIdx + 1) % songs.length);
 }
+
 
 function playAll() {
   if (songs.length) playTrack(0);
@@ -1078,6 +1161,45 @@ function showToast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), 2000);
 }
+
+window.addEventListener('message', (e) => {
+  if (!e.data || e.data.type !== 'SYNC_PLAYER_STATE') return;
+  const st = e.data;
+  const newPlaying = !!st.isPlaying;
+
+  const mp = document.getElementById("mini-player");
+  if (st.song && st.song.name) {
+    mp.classList.add("show");
+    document.getElementById("mini-img").src = st.song.img || DEFAULT_AVATAR;
+    document.getElementById("mini-title").textContent = st.song.name;
+    document.getElementById("mini-sub").textContent = st.song.artist || "";
+    document.getElementById("mini-play-icon").className = newPlaying ? "fas fa-pause" : "fas fa-play";
+
+    const matchIdx = songs.findIndex(s =>
+      (st.song.url && s.url === st.song.url) ||
+      (st.song.name && s.name.toLowerCase() === st.song.name.toLowerCase())
+    );
+
+    const songChanged = matchIdx !== activeIdx;
+    const playStateChanged = newPlaying !== isParentPlaying;
+    isParentPlaying = newPlaying;
+
+    // Song badle tabhi poori list render karo
+    if (songChanged) {
+      activeIdx = matchIdx;
+      renderAll();
+    } else if (playStateChanged) {
+      // Sirf play/pause hone par bars ko pause/resume karo (animation reset nahi hogi!)
+      document.querySelectorAll('.eq-bars').forEach(el => {
+        el.classList.toggle('paused', !isParentPlaying);
+      });
+    }
+  } else {
+    isParentPlaying = false;
+    mp.classList.remove("show");
+  }
+});
+
 
 initArtist();
 </script>
