@@ -2329,7 +2329,7 @@ nav, .bottom-nav, .nav-wrapper, .bottom-bar, footer {
         position: fixed !important; right: 0 !important; left: auto !important;
         top: 0 !important; bottom: 0 !important;
         width: 50vw !important; max-width: 50vw !important; margin: 0 !important;
-        padding: 52px 30px 16px 26px !important; box-sizing: border-box !important;
+        padding: 90px 60px 76px 3px !important; box-sizing: border-box !important;
         display: flex !important; flex-direction: column !important;
         align-items: stretch !important; justify-content: center !important;
         overflow: hidden !important;
