@@ -5903,9 +5903,9 @@ function openAppleQueueDrawer() {
     drawer.style.cssText = `
         position: fixed;
         inset: 0;
-        background: ${(typeof isLandscapePlayer === 'function' && isLandscapePlayer()) ? 'linear-gradient(to right, rgba(12,12,16,0.64), rgba(12,12,16,0.50) 72%, rgba(12,12,16,0.16))' : 'linear-gradient(to bottom, rgba(12,12,16,0.58), rgba(12,12,16,0.72))'};
-        backdrop-filter: blur(30px) saturate(165%);
-        -webkit-backdrop-filter: blur(30px) saturate(165%);
+        background: linear-gradient(to bottom, var(--bg-color) 0%, #121212 100%);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         z-index: 2147483646;
         display: flex;
         flex-direction: column;
